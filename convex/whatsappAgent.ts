@@ -5,20 +5,20 @@
  * to /whatsapp/webhook (convex/http.ts). For each one we:
  *   1. store it and make sure the person is a lead in the CRM (source
  *      WhatsApp), linked to the portal listing they came from;
- *   2. let Tadiwa reply: a model on OpenRouter (or any OpenAI-compatible
- *      API) with two tools, save_lead_details and hand_over;
+ *   2. let Tadiwa reply: whichever model the agency chose, through any
+ *      OpenAI-compatible chat completions API (OpenRouter by default), with
+ *      two tools, save_lead_details and hand_over;
  *   3. on handover, stop the AI for that chat and alert the lead's agent
  *      with a summary. Staff reply from the WhatsApp tab on the lead page.
  *
  * Each agency connects its own number in Admin > WhatsApp
  * (convex/whatsappSettings.ts): the Meta access token, app secret and
- * OpenRouter key are stored encrypted. Webhooks are matched to the agency
+ * model API key are stored encrypted, with the model and API address. Webhooks are matched to the agency
  * by the phone number id Meta sends with every message.
  *
  * Deployment environment (set once by LayerSync):
  *   NOTIFY_SECRET_KEY        encrypts the agencies' secrets (required)
  *   WHATSAPP_GRAPH_VERSION   default v23.0
- *   LLM_BASE_URL             default https://openrouter.ai/api/v1
  */
 import { ConvexError, v } from "convex/values";
 import {
@@ -633,14 +633,20 @@ export const replyContext = internalQuery({
   },
 });
 
-/** Ask the model what to say. Plain OpenAI-style chat completions with tools. */
+/**
+ * Ask the model what to say. Chat completions with tools is the format
+ * OpenRouter and most providers accept for every model, so any model with
+ * tool calling works.
+ */
 async function callModel(
   messages: ChatMessage[],
   key: string | undefined,
-  model: string
+  model: string,
+  baseUrl: string
 ): Promise<{ content: string | null; toolCalls: ToolCall[] }> {
-  if (!key) throw new Error("The OpenRouter key isn't saved in Admin > WhatsApp");
-  const base = (process.env.LLM_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/+$/, "");
+  if (!key) throw new Error("The model API key isn't saved in Admin > WhatsApp");
+  if (!model) throw new Error("No model is chosen in Admin > WhatsApp");
+  const base = baseUrl.replace(/\/+$/, "");
   const res = await fetch(`${base}/chat/completions`, {
     method: "POST",
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
@@ -715,7 +721,7 @@ export const reply = internalAction({
     let handedOver = false;
     try {
       for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-        const out = await callModel(messages, llmKey, settings.model);
+        const out = await callModel(messages, llmKey, settings.model, settings.llmBaseUrl);
         if (out.toolCalls.length === 0) {
           text = out.content;
           break;

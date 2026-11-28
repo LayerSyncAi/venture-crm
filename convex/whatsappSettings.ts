@@ -1,7 +1,7 @@
 /**
  * Each agency connects its own WhatsApp number to Tadiwa from Admin >
- * WhatsApp. Secrets (the Meta access token, the app secret and the
- * OpenRouter key) are encrypted with NOTIFY_SECRET_KEY before they are
+ * WhatsApp. Secrets (the Meta access token, the app secret and the model
+ * provider's API key) are encrypted with NOTIFY_SECRET_KEY before they are
  * stored and never come back to the browser: the page only learns whether
  * each one is saved.
  */
@@ -13,7 +13,9 @@ import { recordAudit } from "./logs";
 import { seal, open } from "./lib/secretBox";
 
 export const DEFAULT_AGENT_NAME = "Tadiwa";
-export const DEFAULT_MODEL = "openai/gpt-4o-mini";
+// Any OpenAI-compatible chat completions API works; OpenRouter reaches
+// most models (Claude, Gemini, GPT, Llama, Mistral...) with one key.
+export const DEFAULT_LLM_BASE_URL = "https://openrouter.ai/api/v1";
 
 export async function settingsForOrg(ctx: QueryCtx, orgId: Id<"organizations">): Promise<Doc<"waSettings"> | null> {
   return await ctx.db
@@ -41,6 +43,7 @@ export const get = query({
       phoneNumberId: s?.phoneNumberId ?? "",
       agentName: s?.agentName ?? "",
       model: s?.model ?? "",
+      llmBaseUrl: s?.llmBaseUrl ?? "",
       defaultAgentUserId: s?.defaultAgentUserId ?? null,
       verifyToken: s?.verifyToken ?? null,
       webhookUrl: site ? `${site}/whatsapp/webhook` : null,
@@ -49,10 +52,10 @@ export const get = query({
         appSecret: !!s?.appSecretSealed,
         llmApiKey: !!s?.llmApiKeySealed,
       },
-      connected: !!(s?.accessTokenSealed && s?.appSecretSealed && s?.llmApiKeySealed && s?.phoneNumberId),
+      connected: !!(s?.accessTokenSealed && s?.appSecretSealed && s?.llmApiKeySealed && s?.phoneNumberId && s?.model),
       // Encrypting needs the deployment's key, set once by LayerSync.
       canStoreSecrets: !!process.env.NOTIFY_SECRET_KEY,
-      defaults: { agentName: DEFAULT_AGENT_NAME, model: DEFAULT_MODEL },
+      defaults: { agentName: DEFAULT_AGENT_NAME, llmBaseUrl: DEFAULT_LLM_BASE_URL },
     };
   },
 });
@@ -63,6 +66,7 @@ export const save = mutation({
     phoneNumberId: v.string(),
     agentName: v.string(),
     model: v.string(),
+    llmBaseUrl: v.string(),
     defaultAgentUserId: v.union(v.null(), v.id("users")),
     // Blank keeps the saved value.
     accessToken: v.string(),
@@ -80,6 +84,12 @@ export const save = mutation({
       .withIndex("by_phone_number_id", (q) => q.eq("phoneNumberId", phoneNumberId))
       .first();
     if (taken && taken.orgId !== user.orgId) throw new ConvexError("That number is already connected to another agency");
+    const model = args.model.trim();
+    if (!model) throw new ConvexError("Choose the model Tadiwa should use, e.g. anthropic/claude-sonnet-4.5 on OpenRouter");
+    const llmBaseUrl = args.llmBaseUrl.trim().replace(/\/+$/, "");
+    if (llmBaseUrl && !/^https:\/\/[^\s/]+/.test(llmBaseUrl)) {
+      throw new ConvexError("The API address should start with https://");
+    }
     if (args.defaultAgentUserId) {
       const agent = await ctx.db.get(args.defaultAgentUserId);
       if (!agent || agent.orgId !== user.orgId) throw new ConvexError("Pick someone from your agency");
@@ -100,7 +110,8 @@ export const save = mutation({
       enabled: args.enabled,
       phoneNumberId,
       agentName: args.agentName.trim() || undefined,
-      model: args.model.trim() || undefined,
+      model,
+      llmBaseUrl: llmBaseUrl || undefined,
       defaultAgentUserId: args.defaultAgentUserId ?? undefined,
       ...sealed,
       updatedAt: Date.now(),
@@ -114,7 +125,7 @@ export const save = mutation({
       actorLabel: user.fullName || user.name || user.email,
       action: "whatsapp.settings_update",
       category: "system",
-      description: `WhatsApp agent ${args.enabled ? "on" : "off"}, number ${phoneNumberId}${changed}`,
+      description: `WhatsApp agent ${args.enabled ? "on" : "off"}, number ${phoneNumberId}, model ${model}${changed}`,
       targetType: "organization",
       targetId: user.orgId,
       orgId: user.orgId,
@@ -146,6 +157,7 @@ const sealedRow = v.union(
     phoneNumberId: v.string(),
     agentName: v.string(),
     model: v.string(),
+    llmBaseUrl: v.string(),
     accessTokenSealed: v.optional(v.string()),
     appSecretSealed: v.optional(v.string()),
     llmApiKeySealed: v.optional(v.string()),
@@ -159,7 +171,8 @@ function toSealedRow(s: Doc<"waSettings"> | null) {
     enabled: s.enabled,
     phoneNumberId: s.phoneNumberId,
     agentName: agentNameOf(s),
-    model: s.model || DEFAULT_MODEL,
+    model: s.model ?? "",
+    llmBaseUrl: s.llmBaseUrl || DEFAULT_LLM_BASE_URL,
     accessTokenSealed: s.accessTokenSealed,
     appSecretSealed: s.appSecretSealed,
     llmApiKeySealed: s.llmApiKeySealed,

@@ -53,10 +53,16 @@ Don't change it afterwards, or saved secrets can no longer be read.
    the `whatsapp_business_messaging` permission.
 2. **Test phones.** On the test number, add and verify the phones you'll
    test from in API Setup (up to 5).
-3. **OpenRouter.** Create an API key at openrouter.ai.
+3. **Model.** Tadiwa works with any model that supports tool calling, through
+   any OpenAI-compatible API. OpenRouter is the default and reaches Claude,
+   Gemini, GPT, Llama and others with one key: create a key at openrouter.ai
+   and pick a model id there (e.g. `anthropic/claude-sonnet-4.5`,
+   `google/gemini-2.5-flash`). Switching model later is a change on the
+   settings page, no code.
 4. **Settings page.** In the CRM, open **Admin > WhatsApp**. Enter the
-   phone number ID, access token, app secret (App settings > Basic) and the
-   OpenRouter key, and press Save. Secrets are encrypted and never shown
+   phone number ID, access token, app secret (App settings > Basic), the
+   model and its API key (and the API address if you're not using
+   OpenRouter), and press Save. Secrets are encrypted and never shown
    again; leave a field blank to keep what's saved.
 5. **Webhook.** The settings page now shows a Callback URL and Verify
    token. Paste both into Meta under WhatsApp > Configuration, press Verify

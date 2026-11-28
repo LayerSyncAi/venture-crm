@@ -23,7 +23,11 @@ export const whatsappAgentTables = {
     appSecretSealed: v.optional(v.string()),
     llmApiKeySealed: v.optional(v.string()),
     agentName: v.optional(v.string()),
+    // Any model on any OpenAI-compatible chat completions API, e.g.
+    // OpenRouter's "anthropic/claude-sonnet-4.5" or "google/gemini-2.5-flash".
     model: v.optional(v.string()),
+    // Default: OpenRouter.
+    llmBaseUrl: v.optional(v.string()),
     // Who gets leads when the listing has no agent (default: first admin).
     defaultAgentUserId: v.optional(v.id("users")),
     updatedAt: v.number(),

@@ -21,6 +21,7 @@ type Form = {
   phoneNumberId: string;
   agentName: string;
   model: string;
+  llmBaseUrl: string;
   defaultAgentUserId: Id<"users"> | null;
   accessToken: string;
   appSecret: string;
@@ -53,6 +54,7 @@ export default function WhatsAppSettingsPage() {
         phoneNumberId: settings.phoneNumberId,
         agentName: settings.agentName,
         model: settings.model,
+        llmBaseUrl: settings.llmBaseUrl,
         defaultAgentUserId: settings.defaultAgentUserId,
         accessToken: "",
         appSecret: "",
@@ -165,23 +167,33 @@ export default function WhatsAppSettingsPage() {
               </span>
             </span>
           </label>
+          <Field
+            label="Model"
+            hint="Any model that supports tool calling, named the way your provider names it. On OpenRouter, e.g. anthropic/claude-sonnet-4.5, google/gemini-2.5-flash or openai/gpt-4o-mini."
+          >
+            <Input value={form.model} onChange={(e) => set("model", e.target.value)} placeholder="e.g. anthropic/claude-sonnet-4.5" />
+          </Field>
           <SecretField
-            label="OpenRouter API key"
-            hint="From openrouter.ai > Keys. Pays for the replies."
+            label="Model API key"
+            hint="From your provider, e.g. openrouter.ai > Keys. Pays for the replies."
             saved={settings.saved.llmApiKey}
             value={form.llmApiKey}
             onChange={(v) => set("llmApiKey", v)}
           />
           <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="API address" hint="Leave blank for OpenRouter. Any OpenAI-compatible API works.">
+              <Input
+                value={form.llmBaseUrl}
+                onChange={(e) => set("llmBaseUrl", e.target.value)}
+                placeholder={settings.defaults.llmBaseUrl}
+              />
+            </Field>
             <Field label="Assistant name">
               <Input
                 value={form.agentName}
                 onChange={(e) => set("agentName", e.target.value)}
                 placeholder={settings.defaults.agentName}
               />
-            </Field>
-            <Field label="Model">
-              <Input value={form.model} onChange={(e) => set("model", e.target.value)} placeholder={settings.defaults.model} />
             </Field>
           </div>
           <Field label="Leads with no listing agent go to">
