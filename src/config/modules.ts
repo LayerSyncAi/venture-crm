@@ -95,6 +95,7 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
       "/app/admin/stages",
       "/app/admin/lead-scoring",
       "/app/admin/commissions",
+      "/app/admin/whatsapp",
     ],
     nav: [
       { label: "Dashboard", href: "/app/dashboard", icon: LayoutDashboard },

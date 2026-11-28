@@ -19,49 +19,61 @@ Tadiwa never makes up property details, never gives the exact address, and
 never books viewings or quotes prices. It collects preferred times and hands
 the chat over.
 
-Code: `convex/whatsappAgent.ts`, helpers and the prompt in
+Code: `convex/whatsappAgent.ts`, settings in `convex/whatsappSettings.ts`
+and `src/app/app/admin/whatsapp/page.tsx`, helpers and the prompt in
 `convex/lib/whatsappAgent.ts`, chat view in
 `src/components/leads/whatsapp-chat.tsx`.
 
-## Test run with the Meta test number
+## Which Meta account
+
+The WhatsApp number belongs to a Meta Business portfolio, so the live
+number should sit in **Venture Management's** portfolio: their name shows
+in WhatsApp, and they keep the number if they ever leave. For the test run
+any developer account and Meta's test number are fine. Each agency's
+settings are separate, so moving from the test number to Venture's own is
+just new values on the settings page.
+
+## One-time setup (LayerSync)
+
+Secrets are encrypted with the deployment's `NOTIFY_SECRET_KEY`, the same
+key that protects agencies' SMS accounts. If it isn't set yet:
+
+```sh
+npx convex env set NOTIFY_SECRET_KEY "$(node -e "console.log(require('crypto').randomBytes(32).toString('base64'))")"
+```
+
+Don't change it afterwards, or saved secrets can no longer be read.
+
+## Connecting a number (agency admin)
 
 1. **Meta app.** At developers.facebook.com, create an app of type
    Business and add the WhatsApp product. Under WhatsApp > API Setup you
-   get a test number, its **Phone number ID**, and a temporary access
-   token. For a token that doesn't expire, create a System User in Business
-   Settings with the `whatsapp_business_messaging` permission.
-2. **Recipients.** In API Setup, add and verify the phones you'll test from
-   (up to 5 on the test number).
-3. **Model.** Create an OpenRouter API key at openrouter.ai.
-4. **Convex settings.** Run these against the deployment:
-
-   ```sh
-   npx convex env set WHATSAPP_ACCESS_TOKEN <token>
-   npx convex env set WHATSAPP_PHONE_NUMBER_ID <phone number id>
-   npx convex env set WHATSAPP_APP_SECRET <App settings > Basic > App secret>
-   npx convex env set WHATSAPP_VERIFY_TOKEN <any long random string>
-   npx convex env set LLM_API_KEY <OpenRouter key>
-   npx convex env set WHATSAPP_ORG_SLUG <org slug>          # the org whose CRM gets the leads
-   # Optional
-   npx convex env set WHATSAPP_DEFAULT_AGENT_EMAIL <email>  # who gets leads with no listing agent
-   npx convex env set LLM_MODEL openai/gpt-4o-mini          # any OpenRouter model
-   ```
-
-5. **Webhook.** In WhatsApp > Configuration, set the callback URL to
-   `https://<deployment>.convex.site/whatsapp/webhook` and the verify token
-   to the same `WHATSAPP_VERIFY_TOKEN`. Click Verify and save, then
-   subscribe to the **messages** field.
-6. **Try it.** From a verified phone, message the test number, for example
-   "Hi, is this still available? https://www.propertybook.co.zw/…". Within
-   a few seconds Tadiwa replies, and the lead shows up in Leads with source
+   get the number's **Phone number ID** and a temporary access token. For a
+   token that doesn't expire, create a System User in Business Settings with
+   the `whatsapp_business_messaging` permission.
+2. **Test phones.** On the test number, add and verify the phones you'll
+   test from in API Setup (up to 5).
+3. **OpenRouter.** Create an API key at openrouter.ai.
+4. **Settings page.** In the CRM, open **Admin > WhatsApp**. Enter the
+   phone number ID, access token, app secret (App settings > Basic) and the
+   OpenRouter key, and press Save. Secrets are encrypted and never shown
+   again; leave a field blank to keep what's saved.
+5. **Webhook.** The settings page now shows a Callback URL and Verify
+   token. Paste both into Meta under WhatsApp > Configuration, press Verify
+   and save, then subscribe to the **messages** field.
+6. **Try it.** From a verified phone, message the number, for example "Hi,
+   is this still available? https://www.propertybook.co.zw/…". Within a few
+   seconds Tadiwa replies, and the lead shows up in Leads with source
    WhatsApp. Answer a couple of questions, then say "can I view it on
    Thursday?". Tadiwa hands over and the agent gets the alert.
 
 ## Notes
 
-- If `WHATSAPP_ORG_SLUG` is missing on a deployment with several
-  organisations, messages are logged as errors in the Convex logs and get no
-  reply. Check the logs first if Tadiwa is silent.
+- Messages are matched to the agency by the phone number id Meta sends with
+  each one. Messages for a number no agency has connected are ignored (see
+  the Convex logs).
+- With "replies to new messages" switched off, messages still become leads
+  and alert the agent, who replies from the lead's WhatsApp tab.
 - WhatsApp only allows free-form replies within 24 hours of the lead's last
   message. After that the reply box explains why it's closed. Message
   templates for later follow-ups are a next step.

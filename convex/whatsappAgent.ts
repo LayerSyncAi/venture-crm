@@ -10,19 +10,15 @@
  *   3. on handover, stop the AI for that chat and alert the lead's agent
  *      with a summary. Staff reply from the WhatsApp tab on the lead page.
  *
- * Settings (Convex environment variables):
- *   WHATSAPP_ACCESS_TOKEN, WHATSAPP_PHONE_NUMBER_ID   send messages
- *   WHATSAPP_APP_SECRET                              check webhook signatures
- *   WHATSAPP_VERIFY_TOKEN                            webhook setup handshake
- *   WHATSAPP_GRAPH_VERSION                           default v23.0
- *   WHATSAPP_ORG_SLUG       which organisation's CRM gets the leads (optional
- *                           when the deployment has a single organisation)
- *   WHATSAPP_DEFAULT_AGENT_EMAIL  who gets leads with no listing agent
- *                           (optional: falls back to the first admin)
- *   WHATSAPP_AGENT_NAME     default Tadiwa
- *   LLM_API_KEY             OpenRouter key
- *   LLM_BASE_URL            default https://openrouter.ai/api/v1
- *   LLM_MODEL               default openai/gpt-4o-mini
+ * Each agency connects its own number in Admin > WhatsApp
+ * (convex/whatsappSettings.ts): the Meta access token, app secret and
+ * OpenRouter key are stored encrypted. Webhooks are matched to the agency
+ * by the phone number id Meta sends with every message.
+ *
+ * Deployment environment (set once by LayerSync):
+ *   NOTIFY_SECRET_KEY        encrypts the agencies' secrets (required)
+ *   WHATSAPP_GRAPH_VERSION   default v23.0
+ *   LLM_BASE_URL             default https://openrouter.ai/api/v1
  */
 import { ConvexError, v } from "convex/values";
 import {
@@ -38,6 +34,7 @@ import {
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { findByPhone } from "./whatsapp";
+import { agentNameOf, settingsForOrg, unseal } from "./whatsappSettings";
 import { computeAndStoreScore } from "./leadScoring";
 import { requireModuleUser } from "./lib/moduleAccess";
 import { notifyUsers, orgAdminIds } from "./lib/notify";
@@ -56,7 +53,9 @@ import {
   windowOpen,
   SERVICE_WINDOW_MS,
   type HandoverReason,
+  type InboundMessage,
   type Qualification,
+  type StatusUpdate,
 } from "./lib/whatsappAgent";
 
 const HISTORY_MESSAGES = 30;
@@ -67,7 +66,6 @@ const MAX_TOOL_ROUNDS = 4;
 const REPLY_DELAY_MS = 2500;
 const MAX_STAFF_REPLY = 2000;
 
-const agentName = () => process.env.WHATSAPP_AGENT_NAME || "Tadiwa";
 const firstName = (name?: string) => (name ?? "").trim().split(/\s+/)[0] || undefined;
 
 function userName(user: Doc<"users"> | null | undefined): string | undefined {
@@ -76,29 +74,12 @@ function userName(user: Doc<"users"> | null | undefined): string | undefined {
 
 // ── Finding the organisation and the people ──────────────────────────
 
-async function agentOrg(ctx: QueryCtx): Promise<Doc<"organizations"> | null> {
-  const slug = process.env.WHATSAPP_ORG_SLUG;
-  if (slug) {
-    return await ctx.db
-      .query("organizations")
-      .withIndex("by_slug", (q) => q.eq("slug", slug))
-      .unique();
-  }
-  // A white-labelled deployment usually holds one agency.
-  const orgs = await ctx.db.query("organizations").take(2);
-  return orgs.length === 1 ? orgs[0] : null;
-}
-
 /** Who gets a lead when the listing has no agent. */
 async function defaultAgentId(ctx: MutationCtx, orgId: Id<"organizations">): Promise<Id<"users"> | null> {
-  const email = process.env.WHATSAPP_DEFAULT_AGENT_EMAIL?.trim().toLowerCase();
-  if (email) {
-    const users = await ctx.db
-      .query("users")
-      .withIndex("by_email", (q) => q.eq("email", email))
-      .take(5);
-    const match = users.find((u) => u.orgId === orgId && u.isActive);
-    if (match) return match._id;
+  const chosen = (await settingsForOrg(ctx, orgId))?.defaultAgentUserId;
+  if (chosen) {
+    const user = await ctx.db.get(chosen);
+    if (user && user.orgId === orgId && user.isActive) return user._id;
   }
   return (await orgAdminIds(ctx, orgId))[0] ?? null;
 }
@@ -252,6 +233,8 @@ async function listingFrom(ctx: MutationCtx, orgId: Id<"organizations">, text: s
 /** Store an inbound message, keep the lead up to date and decide who replies. */
 export const receiveMessage = internalMutation({
   args: {
+    // The agency whose number the message was sent to.
+    orgId: v.id("organizations"),
     waMessageId: v.string(),
     waId: v.optional(v.string()),
     userId: v.optional(v.string()),
@@ -271,11 +254,9 @@ export const receiveMessage = internalMutation({
     // Reactions, "unsupported" and system events carry nothing to answer.
     if (!args.text && !needsPersonForType(args.type)) return null;
 
-    const org = await agentOrg(ctx);
-    if (!org) {
-      console.error("WhatsApp agent: set WHATSAPP_ORG_SLUG to the organisation that should get the leads");
-      return null;
-    }
+    const org = await ctx.db.get(args.orgId);
+    if (!org) return null;
+    const settings = await settingsForOrg(ctx, org._id);
 
     const now = Date.now();
     let conv = await findConversation(ctx, org._id, args.waId, args.userId);
@@ -354,7 +335,9 @@ export const receiveMessage = internalMutation({
     // Too old to answer freely (a very late redelivery).
     if (!windowOpen(sentAt, now)) return null;
 
-    if (conv.mode === "human") {
+    // A person has the chat, or the agency switched Tadiwa off: the agent
+    // is told about the message and replies themselves.
+    if (conv.mode === "human" || !settings?.enabled) {
       await whileWithPerson(ctx, conv, args.text || `(${args.type})`);
       return null;
     }
@@ -444,7 +427,7 @@ async function handOverChat(
       contactId: lead.contactId,
       propertyId: conv.propertyId,
       type: "whatsapp",
-      title: `${agentName()} handed over: ${label}`,
+      title: `${agentNameOf(await settingsForOrg(ctx, conv.orgId))} handed over: ${label}`,
       description: summary,
       status: "todo",
       scheduledAt: now,
@@ -505,9 +488,12 @@ function graphUrl(path: string) {
   return `https://graph.facebook.com/${process.env.WHATSAPP_GRAPH_VERSION || "v23.0"}/${path}`;
 }
 
-async function callGraph(path: string, body: unknown): Promise<{ ok: boolean; data: Record<string, unknown> }> {
-  const token = process.env.WHATSAPP_ACCESS_TOKEN;
-  if (!token) return { ok: false, data: { error: { message: "WHATSAPP_ACCESS_TOKEN is not set" } } };
+async function callGraph(
+  token: string | undefined,
+  path: string,
+  body: unknown
+): Promise<{ ok: boolean; data: Record<string, unknown> }> {
+  if (!token) return { ok: false, data: { error: { message: "The Meta access token isn't saved in Admin > WhatsApp" } } };
   try {
     const res = await fetch(graphUrl(path), {
       method: "POST",
@@ -530,18 +516,19 @@ export const deliver = internalAction({
   handler: async (ctx, { messageId }) => {
     const job = await ctx.runQuery(internal.whatsappAgent.deliveryJob, { messageId });
     if (!job) return null;
-    const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
-    if (!phoneNumberId) {
+    const settings = await ctx.runQuery(internal.whatsappSettings.sealedByOrg, { orgId: job.orgId });
+    if (!settings) {
       await ctx.runMutation(internal.whatsappAgent.markSent, {
         messageId,
-        error: "WHATSAPP_PHONE_NUMBER_ID is not set",
+        error: "WhatsApp isn't connected in Admin > WhatsApp",
       });
       return null;
     }
+    const token = await unseal(settings.accessTokenSealed);
     // Meta takes the phone number as `to`, or the business-scoped user id as
     // `recipient` for people who hide their number behind a username.
     const recipient = job.waId ? { to: job.waId } : { recipient: job.waUserId };
-    const { ok, data } = await callGraph(`${phoneNumberId}/messages`, {
+    const { ok, data } = await callGraph(token, `${settings.phoneNumberId}/messages`, {
       messaging_product: "whatsapp",
       recipient_type: "individual",
       ...recipient,
@@ -560,14 +547,19 @@ export const deliveryJob = internalQuery({
   args: { messageId: v.id("waMessages") },
   returns: v.union(
     v.null(),
-    v.object({ body: v.string(), waId: v.optional(v.string()), waUserId: v.optional(v.string()) })
+    v.object({
+      orgId: v.id("organizations"),
+      body: v.string(),
+      waId: v.optional(v.string()),
+      waUserId: v.optional(v.string()),
+    })
   ),
   handler: async (ctx, { messageId }) => {
     const message = await ctx.db.get(messageId);
     if (!message || message.status !== "sending") return null;
     const conv = await ctx.db.get(message.conversationId);
     if (!conv) return null;
-    return { body: message.body, waId: conv.waId, waUserId: conv.waUserId };
+    return { orgId: conv.orgId, body: message.body, waId: conv.waId, waUserId: conv.waUserId };
   },
 });
 
@@ -623,6 +615,7 @@ export const replyContext = internalQuery({
     recent.reverse();
     const lastIn = [...recent].reverse().find((m) => m.direction === "in");
     return {
+      orgId: conv.orgId,
       mode: conv.mode,
       company: org?.name ?? "our agency",
       listingUrl: conv.listingUrl,
@@ -641,15 +634,18 @@ export const replyContext = internalQuery({
 });
 
 /** Ask the model what to say. Plain OpenAI-style chat completions with tools. */
-async function callModel(messages: ChatMessage[]): Promise<{ content: string | null; toolCalls: ToolCall[] }> {
-  const key = process.env.LLM_API_KEY;
-  if (!key) throw new Error("LLM_API_KEY is not set");
+async function callModel(
+  messages: ChatMessage[],
+  key: string | undefined,
+  model: string
+): Promise<{ content: string | null; toolCalls: ToolCall[] }> {
+  if (!key) throw new Error("The OpenRouter key isn't saved in Admin > WhatsApp");
   const base = (process.env.LLM_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/+$/, "");
   const res = await fetch(`${base}/chat/completions`, {
     method: "POST",
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
     body: JSON.stringify({
-      model: process.env.LLM_MODEL || "openai/gpt-4o-mini",
+      model,
       messages,
       tools: AGENT_TOOLS,
       temperature: 0.4,
@@ -685,13 +681,20 @@ export const reply = internalAction({
     // person took over in the meantime.
     if (!c || c.mode !== "ai" || c.latestInboundId !== messageId) return null;
 
-    if (c.latestInboundWaId) await showTyping(c.latestInboundWaId);
+    const settings = await ctx.runQuery(internal.whatsappSettings.sealedByOrg, { orgId: c.orgId });
+    if (!settings?.enabled) return null;
+    const [accessToken, llmKey] = await Promise.all([
+      unseal(settings.accessTokenSealed),
+      unseal(settings.llmApiKeySealed),
+    ]);
+
+    if (c.latestInboundWaId) await showTyping(accessToken, settings.phoneNumberId, c.latestInboundWaId);
 
     const messages: ChatMessage[] = [
       {
         role: "system",
         content: systemPrompt({
-          agentName: agentName(),
+          agentName: settings.agentName,
           company: c.company,
           listing: c.listingUrl ? findListingLink(c.listingUrl) : null,
           listingTitle: c.listingTitle,
@@ -712,7 +715,7 @@ export const reply = internalAction({
     let handedOver = false;
     try {
       for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-        const out = await callModel(messages);
+        const out = await callModel(messages, llmKey, settings.model);
         if (out.toolCalls.length === 0) {
           text = out.content;
           break;
@@ -790,11 +793,9 @@ export const reply = internalAction({
 });
 
 /** The blue ticks and "typing…" while Tadiwa thinks. Best effort only. */
-async function showTyping(waMessageId: string) {
-  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
-  if (!phoneNumberId) return;
+async function showTyping(token: string | undefined, phoneNumberId: string, waMessageId: string) {
   try {
-    await callGraph(`${phoneNumberId}/messages`, {
+    await callGraph(token, `${phoneNumberId}/messages`, {
       messaging_product: "whatsapp",
       status: "read",
       message_id: waMessageId,
@@ -958,7 +959,7 @@ export const forLead = query({
     return {
       _id: conv._id,
       mode: conv.mode,
-      agentName: agentName(),
+      agentName: agentNameOf(await settingsForOrg(ctx, conv.orgId)),
       handoverReason: conv.handoverReason,
       handoverLabel:
         conv.handoverReason && conv.handoverReason in HANDOVER_LABELS
@@ -1066,12 +1067,22 @@ export const retrySend = mutation({
 
 export async function handleWebhook(
   ctx: ActionCtx,
-  parsed: { messages: Array<{ waMessageId: string; waId?: string; userId?: string; profileName?: string; type: string; text: string; timestamp: number }>; statuses: Array<{ waMessageId: string; status: string; error?: string }> }
+  orgId: Id<"organizations">,
+  parsed: { messages: InboundMessage[]; statuses: StatusUpdate[] }
 ) {
   // Each item on its own, so one failure doesn't lose the rest of the batch.
   for (const m of parsed.messages) {
     try {
-      await ctx.runMutation(internal.whatsappAgent.receiveMessage, m);
+      await ctx.runMutation(internal.whatsappAgent.receiveMessage, {
+        orgId,
+        waMessageId: m.waMessageId,
+        waId: m.waId,
+        userId: m.userId,
+        profileName: m.profileName,
+        type: m.type,
+        text: m.text,
+        timestamp: m.timestamp,
+      });
     } catch (error) {
       console.error("WhatsApp agent: couldn't handle message", m.waMessageId, error);
     }

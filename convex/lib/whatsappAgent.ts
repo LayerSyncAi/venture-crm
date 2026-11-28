@@ -83,12 +83,19 @@ function messageText(m: Json): string {
 }
 
 /** Pull the messages and delivery statuses out of one webhook POST. */
-export function parseWebhook(payload: unknown): { messages: InboundMessage[]; statuses: StatusUpdate[] } {
+export function parseWebhook(payload: unknown): {
+  /** Which of the business's numbers the events are for (says which agency). */
+  phoneNumberId?: string;
+  messages: InboundMessage[];
+  statuses: StatusUpdate[];
+} {
+  let phoneNumberId: string | undefined;
   const messages: InboundMessage[] = [];
   const statuses: StatusUpdate[] = [];
   for (const entry of arr(obj(payload).entry)) {
     for (const change of arr(obj(entry).changes)) {
       const value = obj(obj(change).value);
+      phoneNumberId ??= str(obj(value.metadata).phone_number_id);
       const contacts = arr(value.contacts).map(obj);
       for (const raw of arr(value.messages)) {
         const m = obj(raw);
@@ -122,7 +129,7 @@ export function parseWebhook(payload: unknown): { messages: InboundMessage[]; st
       }
     }
   }
-  return { messages, statuses };
+  return { phoneNumberId, messages, statuses };
 }
 
 // ── Where the lead came from ─────────────────────────────────────────

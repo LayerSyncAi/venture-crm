@@ -4,6 +4,7 @@ import { auth } from "./auth";
 import { httpAction } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { handleWebhook } from "./whatsappAgent";
+import { unseal } from "./whatsappSettings";
 import { parseWebhook, verifyMetaSignature } from "./lib/whatsappAgent";
 
 const http = httpRouter();
@@ -78,17 +79,20 @@ http.route({
 
 /*
  * WhatsApp Cloud API webhook for the sales agent (convex/whatsappAgent.ts).
- * Set the app's callback URL to https://<deployment>.convex.site/whatsapp/webhook
- * and its verify token to WHATSAPP_VERIFY_TOKEN.
+ * Each agency connects its number in Admin > WhatsApp, which shows the
+ * callback URL (https://<deployment>.convex.site/whatsapp/webhook) and the
+ * verify token to paste into Meta.
  */
 http.route({
   path: "/whatsapp/webhook",
   method: "GET",
   // Meta's one-time handshake when the webhook is configured.
-  handler: httpAction(async (_ctx, request) => {
+  handler: httpAction(async (ctx, request) => {
     const params = new URL(request.url).searchParams;
-    const expected = process.env.WHATSAPP_VERIFY_TOKEN;
-    if (expected && params.get("hub.mode") === "subscribe" && params.get("hub.verify_token") === expected) {
+    const known = await ctx.runQuery(internal.whatsappSettings.byVerifyToken, {
+      verifyToken: params.get("hub.verify_token") ?? "",
+    });
+    if (known && params.get("hub.mode") === "subscribe") {
       return new Response(params.get("hub.challenge") ?? "", { status: 200 });
     }
     return new Response("Forbidden", { status: 403 });
@@ -100,21 +104,28 @@ http.route({
   method: "POST",
   handler: httpAction(async (ctx, request) => {
     const raw = await request.text();
-    const valid = await verifyMetaSignature(
-      raw,
-      request.headers.get("x-hub-signature-256"),
-      process.env.WHATSAPP_APP_SECRET ?? ""
-    );
-    if (!valid) return new Response("Invalid signature", { status: 401 });
-
     let payload: unknown;
     try {
       payload = JSON.parse(raw);
     } catch {
       return new Response("Bad JSON", { status: 400 });
     }
+    // The phone number id says which agency this is for; that agency's app
+    // secret then proves the request really came from Meta.
+    const parsed = parseWebhook(payload);
+    const settings = parsed.phoneNumberId
+      ? await ctx.runQuery(internal.whatsappSettings.sealedByPhoneNumberId, { phoneNumberId: parsed.phoneNumberId })
+      : null;
+    if (!settings) {
+      console.warn("WhatsApp webhook for a number no agency has connected", parsed.phoneNumberId);
+      return new Response("OK", { status: 200 });
+    }
+    const appSecret = await unseal(settings.appSecretSealed);
+    const valid = await verifyMetaSignature(raw, request.headers.get("x-hub-signature-256"), appSecret ?? "");
+    if (!valid) return new Response("Invalid signature", { status: 401 });
+
     try {
-      await handleWebhook(ctx, parseWebhook(payload));
+      await handleWebhook(ctx, settings.orgId, parsed);
     } catch (error) {
       // Answer 200 anyway: Meta would keep redelivering a message that fails
       // the same way every time. The error is in the Convex logs.

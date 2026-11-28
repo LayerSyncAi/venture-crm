@@ -145,6 +145,7 @@ import type * as viewingForms from "../viewingForms.js";
 import type * as websiteEnquiries from "../websiteEnquiries.js";
 import type * as whatsapp from "../whatsapp.js";
 import type * as whatsappAgent from "../whatsappAgent.js";
+import type * as whatsappSettings from "../whatsappSettings.js";
 import type * as worth_access from "../worth/access.js";
 import type * as worth_alerts from "../worth/alerts.js";
 import type * as worth_comparables from "../worth/comparables.js";
@@ -302,6 +303,7 @@ declare const fullApi: ApiFromModules<{
   websiteEnquiries: typeof websiteEnquiries;
   whatsapp: typeof whatsapp;
   whatsappAgent: typeof whatsappAgent;
+  whatsappSettings: typeof whatsappSettings;
   "worth/access": typeof worth_access;
   "worth/alerts": typeof worth_alerts;
   "worth/comparables": typeof worth_comparables;

@@ -58,6 +58,7 @@ export const PURGE_TABLE_ORDER = [
   // WhatsApp sales agent: messages before their conversations.
   "waMessages",
   "waConversations",
+  "waSettings",
   // Hub
   "notifications",
   "legalAcceptances",

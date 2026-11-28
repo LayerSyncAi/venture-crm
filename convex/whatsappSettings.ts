@@ -1,0 +1,197 @@
+/**
+ * Each agency connects its own WhatsApp number to Tadiwa from Admin >
+ * WhatsApp. Secrets (the Meta access token, the app secret and the
+ * OpenRouter key) are encrypted with NOTIFY_SECRET_KEY before they are
+ * stored and never come back to the browser: the page only learns whether
+ * each one is saved.
+ */
+import { ConvexError, v } from "convex/values";
+import { internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
+import type { Doc, Id } from "./_generated/dataModel";
+import { requireAdmin } from "./helpers";
+import { recordAudit } from "./logs";
+import { seal, open } from "./lib/secretBox";
+
+export const DEFAULT_AGENT_NAME = "Tadiwa";
+export const DEFAULT_MODEL = "openai/gpt-4o-mini";
+
+export async function settingsForOrg(ctx: QueryCtx, orgId: Id<"organizations">): Promise<Doc<"waSettings"> | null> {
+  return await ctx.db
+    .query("waSettings")
+    .withIndex("by_org", (q) => q.eq("orgId", orgId))
+    .unique();
+}
+
+export const agentNameOf = (settings: Doc<"waSettings"> | null) => settings?.agentName || DEFAULT_AGENT_NAME;
+
+function randomToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(24));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** What the settings page shows. Secrets only as "saved" or not. */
+export const get = query({
+  args: {},
+  handler: async (ctx) => {
+    const user = await requireAdmin(ctx);
+    const s = await settingsForOrg(ctx, user.orgId);
+    const site = process.env.CONVEX_SITE_URL;
+    return {
+      enabled: s?.enabled ?? true,
+      phoneNumberId: s?.phoneNumberId ?? "",
+      agentName: s?.agentName ?? "",
+      model: s?.model ?? "",
+      defaultAgentUserId: s?.defaultAgentUserId ?? null,
+      verifyToken: s?.verifyToken ?? null,
+      webhookUrl: site ? `${site}/whatsapp/webhook` : null,
+      saved: {
+        accessToken: !!s?.accessTokenSealed,
+        appSecret: !!s?.appSecretSealed,
+        llmApiKey: !!s?.llmApiKeySealed,
+      },
+      connected: !!(s?.accessTokenSealed && s?.appSecretSealed && s?.llmApiKeySealed && s?.phoneNumberId),
+      // Encrypting needs the deployment's key, set once by LayerSync.
+      canStoreSecrets: !!process.env.NOTIFY_SECRET_KEY,
+      defaults: { agentName: DEFAULT_AGENT_NAME, model: DEFAULT_MODEL },
+    };
+  },
+});
+
+export const save = mutation({
+  args: {
+    enabled: v.boolean(),
+    phoneNumberId: v.string(),
+    agentName: v.string(),
+    model: v.string(),
+    defaultAgentUserId: v.union(v.null(), v.id("users")),
+    // Blank keeps the saved value.
+    accessToken: v.string(),
+    appSecret: v.string(),
+    llmApiKey: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const user = await requireAdmin(ctx);
+    const phoneNumberId = args.phoneNumberId.trim();
+    if (!/^\d{5,}$/.test(phoneNumberId)) {
+      throw new ConvexError("The Phone number ID is the long number under WhatsApp > API Setup in Meta, not the phone number itself");
+    }
+    const taken = await ctx.db
+      .query("waSettings")
+      .withIndex("by_phone_number_id", (q) => q.eq("phoneNumberId", phoneNumberId))
+      .first();
+    if (taken && taken.orgId !== user.orgId) throw new ConvexError("That number is already connected to another agency");
+    if (args.defaultAgentUserId) {
+      const agent = await ctx.db.get(args.defaultAgentUserId);
+      if (!agent || agent.orgId !== user.orgId) throw new ConvexError("Pick someone from your agency");
+    }
+
+    const secrets = { accessToken: args.accessToken.trim(), appSecret: args.appSecret.trim(), llmApiKey: args.llmApiKey.trim() };
+    const key = process.env.NOTIFY_SECRET_KEY;
+    if ((secrets.accessToken || secrets.appSecret || secrets.llmApiKey) && !key) {
+      throw new ConvexError("This deployment can't store secrets yet: LayerSync needs to set NOTIFY_SECRET_KEY");
+    }
+    const sealed: Partial<Record<"accessTokenSealed" | "appSecretSealed" | "llmApiKeySealed", string>> = {};
+    if (secrets.accessToken) sealed.accessTokenSealed = await seal(secrets.accessToken, key!);
+    if (secrets.appSecret) sealed.appSecretSealed = await seal(secrets.appSecret, key!);
+    if (secrets.llmApiKey) sealed.llmApiKeySealed = await seal(secrets.llmApiKey, key!);
+
+    const existing = await settingsForOrg(ctx, user.orgId);
+    const patch = {
+      enabled: args.enabled,
+      phoneNumberId,
+      agentName: args.agentName.trim() || undefined,
+      model: args.model.trim() || undefined,
+      defaultAgentUserId: args.defaultAgentUserId ?? undefined,
+      ...sealed,
+      updatedAt: Date.now(),
+    };
+    if (existing) await ctx.db.patch(existing._id, patch);
+    else await ctx.db.insert("waSettings", { orgId: user.orgId, verifyToken: randomToken(), ...patch });
+
+    const changed = Object.keys(sealed).length ? ", secrets updated" : "";
+    await recordAudit(ctx, {
+      actorUserId: user._id,
+      actorLabel: user.fullName || user.name || user.email,
+      action: "whatsapp.settings_update",
+      category: "system",
+      description: `WhatsApp agent ${args.enabled ? "on" : "off"}, number ${phoneNumberId}${changed}`,
+      targetType: "organization",
+      targetId: user.orgId,
+      orgId: user.orgId,
+    });
+    return null;
+  },
+});
+
+// ── For the webhook and the agent (server only) ──────────────────────
+
+export const byVerifyToken = internalQuery({
+  args: { verifyToken: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, { verifyToken }) => {
+    if (!verifyToken) return false;
+    const row = await ctx.db
+      .query("waSettings")
+      .withIndex("by_verify_token", (q) => q.eq("verifyToken", verifyToken))
+      .first();
+    return !!row;
+  },
+});
+
+const sealedRow = v.union(
+  v.null(),
+  v.object({
+    orgId: v.id("organizations"),
+    enabled: v.boolean(),
+    phoneNumberId: v.string(),
+    agentName: v.string(),
+    model: v.string(),
+    accessTokenSealed: v.optional(v.string()),
+    appSecretSealed: v.optional(v.string()),
+    llmApiKeySealed: v.optional(v.string()),
+  })
+);
+
+function toSealedRow(s: Doc<"waSettings"> | null) {
+  if (!s) return null;
+  return {
+    orgId: s.orgId,
+    enabled: s.enabled,
+    phoneNumberId: s.phoneNumberId,
+    agentName: agentNameOf(s),
+    model: s.model || DEFAULT_MODEL,
+    accessTokenSealed: s.accessTokenSealed,
+    appSecretSealed: s.appSecretSealed,
+    llmApiKeySealed: s.llmApiKeySealed,
+  };
+}
+
+export const sealedByPhoneNumberId = internalQuery({
+  args: { phoneNumberId: v.string() },
+  returns: sealedRow,
+  handler: async (ctx, { phoneNumberId }) =>
+    toSealedRow(
+      await ctx.db
+        .query("waSettings")
+        .withIndex("by_phone_number_id", (q) => q.eq("phoneNumberId", phoneNumberId))
+        .first()
+    ),
+});
+
+export const sealedByOrg = internalQuery({
+  args: { orgId: v.id("organizations") },
+  returns: sealedRow,
+  handler: async (ctx, { orgId }) => toSealedRow(await settingsForOrg(ctx, orgId)),
+});
+
+/** Decrypt one saved secret, or undefined when it isn't saved or can't be read. */
+export async function unseal(sealed: string | undefined): Promise<string | undefined> {
+  const key = process.env.NOTIFY_SECRET_KEY;
+  if (!sealed || !key) return undefined;
+  try {
+    return await open(sealed, key);
+  } catch (error) {
+    console.error("WhatsApp settings: couldn't decrypt a secret (was NOTIFY_SECRET_KEY changed?)", error);
+    return undefined;
+  }
+}

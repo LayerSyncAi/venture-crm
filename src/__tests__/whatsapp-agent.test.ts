@@ -87,6 +87,13 @@ describe("parseWebhook", () => {
     expect(statuses).toEqual([{ waMessageId: "wamid.out", status: "failed", error: "Re-engagement message" }]);
   });
 
+  it("says which business number the events are for", () => {
+    const { phoneNumberId } = parseWebhook({
+      entry: [{ changes: [{ value: { metadata: { phone_number_id: "106540352242922" }, messages: [] } }] }],
+    });
+    expect(phoneNumberId).toBe("106540352242922");
+  });
+
   it("ignores junk", () => {
     expect(parseWebhook(null)).toEqual({ messages: [], statuses: [] });
     expect(parseWebhook({ entry: "x" })).toEqual({ messages: [], statuses: [] });

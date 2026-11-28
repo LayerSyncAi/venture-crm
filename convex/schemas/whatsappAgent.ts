@@ -6,6 +6,32 @@ import { v } from "convex/values";
  * person who messages the company number, and every message in and out.
  */
 export const whatsappAgentTables = {
+  // Each agency connects its own WhatsApp number in the app (Admin >
+  // WhatsApp). Secrets are encrypted with NOTIFY_SECRET_KEY
+  // (convex/lib/secretBox.ts) and never sent back to the browser.
+  waSettings: defineTable({
+    orgId: v.id("organizations"),
+    // Off: messages still become leads and alert the agent, but Tadiwa
+    // doesn't reply.
+    enabled: v.boolean(),
+    // Meta's id for the number. Webhooks carry it, so it says which agency
+    // a message is for.
+    phoneNumberId: v.string(),
+    // Generated here; the admin pastes it into Meta's webhook setup.
+    verifyToken: v.string(),
+    accessTokenSealed: v.optional(v.string()),
+    appSecretSealed: v.optional(v.string()),
+    llmApiKeySealed: v.optional(v.string()),
+    agentName: v.optional(v.string()),
+    model: v.optional(v.string()),
+    // Who gets leads when the listing has no agent (default: first admin).
+    defaultAgentUserId: v.optional(v.id("users")),
+    updatedAt: v.number(),
+  })
+    .index("by_org", ["orgId"])
+    .index("by_phone_number_id", ["phoneNumberId"])
+    .index("by_verify_token", ["verifyToken"]),
+
   waConversations: defineTable({
     orgId: v.id("organizations"),
     // The sender's number as digits ("263771234567"). Meta may leave it out

@@ -8,6 +8,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import type { LucideIcon } from "lucide-react";
 import {
   Building2,
+  MessageCircle,
   ChevronLeft,
   ChevronDown,
   ChevronRight,
@@ -55,6 +56,7 @@ const adminItems = [
   { label: "Stages", href: "/app/admin/stages", icon: Waypoints },
   { label: "Lead Scoring", href: "/app/admin/lead-scoring", icon: Star },
   { label: "Commissions", href: "/app/admin/commissions", icon: DollarSign },
+  { label: "WhatsApp", href: "/app/admin/whatsapp", icon: MessageCircle },
 ];
 
 const hubAdminItems = [
