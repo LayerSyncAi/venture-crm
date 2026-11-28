@@ -54,6 +54,7 @@ import {
   qualificationText,
   systemPrompt,
   windowOpen,
+  SERVICE_WINDOW_MS,
   type HandoverReason,
   type Qualification,
 } from "./lib/whatsappAgent";
@@ -129,6 +130,8 @@ async function findConversation(
 
 // ── The lead ─────────────────────────────────────────────────────────
 
+const PLACEHOLDER_NAME = "WhatsApp enquiry";
+
 /**
  * Every chat is a lead from the first message, so Venture Management owns
  * the contact whatever happens next. Reuses the person's open lead when they
@@ -166,7 +169,7 @@ async function ensureLead(ctx: MutationCtx, conv: Doc<"waConversations">): Promi
   }
 
   const now = Date.now();
-  const name = conv.profileName || "WhatsApp enquiry";
+  const name = conv.profileName || PLACEHOLDER_NAME;
   const listing = conv.listingUrl ? findListingLink(conv.listingUrl) : null;
   const interestType = listing?.interestType ?? "rent";
   const phone = conv.waId ? `+${conv.waId}` : undefined;
@@ -228,6 +231,24 @@ async function ensureLead(ctx: MutationCtx, conv: Doc<"waConversations">): Promi
 
 // ── Inbound messages ─────────────────────────────────────────────────
 
+/** The portal listing a message points at, and our matching property. */
+async function listingFrom(ctx: MutationCtx, orgId: Id<"organizations">, text: string) {
+  const listing = findListingLink(text);
+  let propertyId: Id<"properties"> | undefined;
+  let assignedUserId: Id<"users"> | undefined;
+  if (listing?.ref) {
+    const property = await ctx.db
+      .query("properties")
+      .withIndex("by_pb_ref", (q) => q.eq("orgId", orgId).eq("pbRefCode", listing.ref))
+      .first();
+    if (property) {
+      propertyId = property._id;
+      assignedUserId = property.ownerUserIds?.[0];
+    }
+  }
+  return { listing, propertyId, assignedUserId };
+}
+
 /** Store an inbound message, keep the lead up to date and decide who replies. */
 export const receiveMessage = internalMutation({
   args: {
@@ -259,19 +280,7 @@ export const receiveMessage = internalMutation({
     const now = Date.now();
     let conv = await findConversation(ctx, org._id, args.waId, args.userId);
     if (!conv) {
-      const listing = findListingLink(args.text);
-      let propertyId: Id<"properties"> | undefined;
-      let assignedUserId: Id<"users"> | undefined;
-      if (listing?.ref) {
-        const property = await ctx.db
-          .query("properties")
-          .withIndex("by_pb_ref", (q) => q.eq("orgId", org._id).eq("pbRefCode", listing.ref))
-          .first();
-        if (property) {
-          propertyId = property._id;
-          assignedUserId = property.ownerUserIds?.[0];
-        }
-      }
+      const { listing, propertyId, assignedUserId } = await listingFrom(ctx, org._id, args.text);
       const id = await ctx.db.insert("waConversations", {
         orgId: org._id,
         waId: args.waId,
@@ -289,8 +298,27 @@ export const receiveMessage = internalMutation({
       conv = (await ctx.db.get(id))!;
     } else if (!conv.listingUrl) {
       // They may share the link after the first message.
-      const listing = findListingLink(args.text);
-      if (listing) await ctx.db.patch(conv._id, { listingUrl: listing.url, listingRef: listing.ref });
+      const { listing, propertyId, assignedUserId } = await listingFrom(ctx, org._id, args.text);
+      if (listing) {
+        await ctx.db.patch(conv._id, {
+          listingUrl: listing.url,
+          listingRef: listing.ref,
+          propertyId,
+          assignedUserId: conv.assignedUserId ?? assignedUserId,
+        });
+        const by = conv.assignedUserId ?? assignedUserId ?? (await defaultAgentId(ctx, org._id));
+        if (conv.leadId && propertyId && by) {
+          await ctx.db.insert("leadPropertyMatches", {
+            leadId: conv.leadId,
+            propertyId,
+            matchType: "requested",
+            createdByUserId: by,
+            orgId: org._id,
+            createdAt: now,
+          });
+        }
+        conv = (await ctx.db.get(conv._id))!;
+      }
     }
 
     await ctx.db.insert("waMessages", {
@@ -480,13 +508,19 @@ function graphUrl(path: string) {
 async function callGraph(path: string, body: unknown): Promise<{ ok: boolean; data: Record<string, unknown> }> {
   const token = process.env.WHATSAPP_ACCESS_TOKEN;
   if (!token) return { ok: false, data: { error: { message: "WHATSAPP_ACCESS_TOKEN is not set" } } };
-  const res = await fetch(graphUrl(path), {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  return { ok: res.ok, data };
+  try {
+    const res = await fetch(graphUrl(path), {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    return { ok: res.ok, data };
+  } catch (error) {
+    // Network trouble: report it like an API error so the message shows
+    // "Not sent" with a retry instead of hanging on "sending".
+    return { ok: false, data: { error: { message: error instanceof Error ? error.message : "Network error" } } };
+  }
 }
 
 /** Send one stored outbound message through the Cloud API. */
@@ -707,12 +741,12 @@ export const reply = internalAction({
             result = "saved";
           } else if (call.function.name === "hand_over") {
             const reason = s(a.reason) as HandoverReason | undefined;
-            await ctx.runMutation(internal.whatsappAgent.handOver, {
+            const did = await ctx.runMutation(internal.whatsappAgent.handOver, {
               conversationId,
               reason: reason && HANDOVER_REASONS.includes(reason) ? reason : "unsure",
               summary: s(a.summary) ?? "No summary given.",
             });
-            handedOver = true;
+            handedOver = handedOver || did;
             result = "handed over: the agent has been alerted. Now tell the lead who will be in touch.";
           } else {
             result = "unknown tool";
@@ -723,13 +757,22 @@ export const reply = internalAction({
     } catch (error) {
       console.error("WhatsApp agent: model error", error);
       if (!handedOver) {
-        await ctx.runMutation(internal.whatsappAgent.handOver, {
+        handedOver = await ctx.runMutation(internal.whatsappAgent.handOver, {
           conversationId,
           reason: "error",
           summary: "Tadiwa couldn't reply to the last message. Please pick up the chat.",
         });
       }
       text = "Thanks for your message! Someone from our team will get back to you shortly.";
+    }
+
+    // The model only called tools and never wrote a reply: a person takes it.
+    if (!handedOver && !(text ?? "").trim() && !(textWithTools ?? "").trim()) {
+      handedOver = await ctx.runMutation(internal.whatsappAgent.handOver, {
+        conversationId,
+        reason: "unsure",
+        summary: "Tadiwa couldn't work out a reply to the last message. Please pick up the chat.",
+      });
     }
 
     const body = (text ?? "").trim() || (textWithTools ?? "").trim() ||
@@ -842,7 +885,7 @@ export const saveLeadDetails = internalMutation({
     // once they tell us who they are.
     if (merged.name) {
       const contact = await ctx.db.get(lead.contactId);
-      if (contact && contact.name === conv.profileName) {
+      if (contact && (contact.name === conv.profileName || contact.name === PLACEHOLDER_NAME)) {
         await ctx.db.patch(contact._id, { name: merged.name, updatedAt: now });
       }
     }
@@ -866,12 +909,13 @@ export const handOver = internalMutation({
     ),
     summary: v.string(),
   },
-  returns: v.null(),
+  // False when a person already had the chat, so nothing changed.
+  returns: v.boolean(),
   handler: async (ctx, { conversationId, reason, summary }) => {
     const conv = await ctx.db.get(conversationId);
-    if (!conv || conv.mode === "human") return null;
+    if (!conv || conv.mode === "human") return false;
     await handOverChat(ctx, conv, reason, summary);
-    return null;
+    return true;
   },
 });
 
@@ -924,7 +968,7 @@ export const forLead = query({
       handedOverAt: conv.handedOverAt,
       listingUrl: conv.listingUrl,
       windowOpen: windowOpen(conv.lastInboundAt, now),
-      windowClosesAt: conv.lastInboundAt ? conv.lastInboundAt + 24 * 60 * 60 * 1000 : undefined,
+      windowClosesAt: conv.lastInboundAt ? conv.lastInboundAt + SERVICE_WINDOW_MS : undefined,
       messages: messages.map((m) => ({
         _id: m._id,
         direction: m.direction,
@@ -965,6 +1009,7 @@ export const handBack = mutation({
     const { conv } = await staffConversation(ctx, conversationId);
     await ctx.db.patch(conv._id, {
       mode: "ai",
+      aiReplies: 0,
       handoverReason: undefined,
       handoverSummary: undefined,
       handedOverAt: undefined,
@@ -1023,10 +1068,19 @@ export async function handleWebhook(
   ctx: ActionCtx,
   parsed: { messages: Array<{ waMessageId: string; waId?: string; userId?: string; profileName?: string; type: string; text: string; timestamp: number }>; statuses: Array<{ waMessageId: string; status: string; error?: string }> }
 ) {
+  // Each item on its own, so one failure doesn't lose the rest of the batch.
   for (const m of parsed.messages) {
-    await ctx.runMutation(internal.whatsappAgent.receiveMessage, m);
+    try {
+      await ctx.runMutation(internal.whatsappAgent.receiveMessage, m);
+    } catch (error) {
+      console.error("WhatsApp agent: couldn't handle message", m.waMessageId, error);
+    }
   }
   for (const st of parsed.statuses) {
-    await ctx.runMutation(internal.whatsappAgent.applyStatus, st);
+    try {
+      await ctx.runMutation(internal.whatsappAgent.applyStatus, st);
+    } catch (error) {
+      console.error("WhatsApp agent: couldn't apply status", st.waMessageId, error);
+    }
   }
 }

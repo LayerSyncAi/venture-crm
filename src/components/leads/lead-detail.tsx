@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useCallback, useEffect, lazy, Suspense } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useQuery, useMutation } from "convex/react";
 import { motion, AnimatePresence } from "framer-motion";
 import { api } from "../../../convex/_generated/api";
@@ -115,9 +115,14 @@ export function LeadDetail({ leadId }: LeadDetailProps) {
   const whatsappChat = useQuery(api.whatsappAgent.forLead, hasDeleted ? "skip" : { leadId });
   const visibleTabs = tabs.filter((tab) => tab !== "WhatsApp" || !!whatsappChat);
   // Handover alerts link to ?tab=whatsapp so the agent lands on the chat.
+  const tabParam = useSearchParams().get("tab");
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).get("tab") === "whatsapp") setActiveTab("WhatsApp");
-  }, []);
+    if (tabParam === "whatsapp") setActiveTab("WhatsApp");
+  }, [tabParam]);
+  // No chat for this lead after all: show the timeline instead.
+  useEffect(() => {
+    if (whatsappChat === null && activeTab === "WhatsApp") setActiveTab("Timeline");
+  }, [whatsappChat, activeTab]);
   const properties = useQuery(api.properties.list, (drawerOpen || viewPropertyId) ? {} : "skip");
   // Support both paginated response shape and legacy array shape
   const propertiesArray: Array<{ _id: Id<"properties">; title: string; listingType: string; location: string; [k: string]: unknown }> =

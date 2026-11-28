@@ -29,6 +29,14 @@ export function WhatsAppChat({ leadId }: { leadId: Id<"leads"> }) {
     bottomRef.current?.scrollIntoView({ block: "end" });
   }, [count]);
 
+  // The 24-hour reply window closes on its own; check the clock each minute
+  // so the reply box doesn't stay open after it.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+
   if (chat === undefined) {
     return (
       <div className="flex items-center justify-center py-12">
@@ -45,6 +53,7 @@ export function WhatsAppChat({ leadId }: { leadId: Id<"leads"> }) {
   }
 
   const withPerson = chat.mode === "human";
+  const canReply = chat.windowOpen && (!chat.windowClosesAt || now < chat.windowClosesAt);
 
   const run = async (fn: () => Promise<unknown>, done?: string) => {
     try {
@@ -149,7 +158,7 @@ export function WhatsAppChat({ leadId }: { leadId: Id<"leads"> }) {
 
       {/* Reply */}
       <Card className="p-4 space-y-2">
-        {chat.windowOpen ? (
+        {canReply ? (
           <>
             <Textarea
               value={draft}
