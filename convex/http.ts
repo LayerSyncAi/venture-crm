@@ -3,6 +3,8 @@ import { ConvexError } from "convex/values";
 import { auth } from "./auth";
 import { httpAction } from "./_generated/server";
 import { internal } from "./_generated/api";
+import { handleWebhook } from "./whatsappAgent";
+import { parseWebhook, verifyMetaSignature } from "./lib/whatsappAgent";
 
 const http = httpRouter();
 
@@ -71,6 +73,54 @@ http.route({
       return json(status, { ok: false, error: message });
     }
     return json(200, { ok: true });
+  }),
+});
+
+/*
+ * WhatsApp Cloud API webhook for the sales agent (convex/whatsappAgent.ts).
+ * Set the app's callback URL to https://<deployment>.convex.site/whatsapp/webhook
+ * and its verify token to WHATSAPP_VERIFY_TOKEN.
+ */
+http.route({
+  path: "/whatsapp/webhook",
+  method: "GET",
+  // Meta's one-time handshake when the webhook is configured.
+  handler: httpAction(async (_ctx, request) => {
+    const params = new URL(request.url).searchParams;
+    const expected = process.env.WHATSAPP_VERIFY_TOKEN;
+    if (expected && params.get("hub.mode") === "subscribe" && params.get("hub.verify_token") === expected) {
+      return new Response(params.get("hub.challenge") ?? "", { status: 200 });
+    }
+    return new Response("Forbidden", { status: 403 });
+  }),
+});
+
+http.route({
+  path: "/whatsapp/webhook",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const raw = await request.text();
+    const valid = await verifyMetaSignature(
+      raw,
+      request.headers.get("x-hub-signature-256"),
+      process.env.WHATSAPP_APP_SECRET ?? ""
+    );
+    if (!valid) return new Response("Invalid signature", { status: 401 });
+
+    let payload: unknown;
+    try {
+      payload = JSON.parse(raw);
+    } catch {
+      return new Response("Bad JSON", { status: 400 });
+    }
+    try {
+      await handleWebhook(ctx, parseWebhook(payload));
+    } catch (error) {
+      // Answer 200 anyway: Meta would keep redelivering a message that fails
+      // the same way every time. The error is in the Convex logs.
+      console.error("WhatsApp webhook failed", error);
+    }
+    return new Response("OK", { status: 200 });
   }),
 });
 
