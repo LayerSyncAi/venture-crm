@@ -9,6 +9,7 @@ import { worthTables } from "./schemas/worth";
 import { financeTables } from "./schemas/finance";
 import { notifyTables } from "./schemas/notify";
 import { devTables } from "./schemas/dev";
+import { whatsappAgentTables } from "./schemas/whatsappAgent";
 
 export default defineSchema({
   ...authTables,
@@ -935,4 +936,5 @@ export default defineSchema({
   ...financeTables,
   ...notifyTables,
   ...devTables,
+  ...whatsappAgentTables,
 });

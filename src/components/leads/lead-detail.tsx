@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, useCallback, lazy, Suspense } from "react";
-import { useRouter } from "next/navigation";
+import { useState, useCallback, useEffect, lazy, Suspense } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useQuery, useMutation } from "convex/react";
 import { motion, AnimatePresence } from "framer-motion";
 import { api } from "../../../convex/_generated/api";
@@ -21,6 +21,7 @@ import { LeadHeroCard } from "@/components/leads/lead-hero-card";
 import { ActivityTimeline } from "@/components/leads/activity-timeline";
 import { PropertyViewModal } from "@/components/leads/property-view-modal";
 import { LeadEditModal } from "@/components/leads/lead-edit-modal";
+import { WhatsAppChat } from "@/components/leads/whatsapp-chat";
 import { leadToasts, activityToasts, propertyToasts } from "@/lib/toast";
 import { type ActivityType } from "@/lib/activity-types";
 
@@ -37,7 +38,7 @@ const ViewingFormsList = lazy(() =>
   import("../viewings/viewing-forms-list").then((m) => ({ default: m.ViewingFormsList }))
 );
 
-const tabs = ["Timeline", "Documents", "Viewings", "Matched Properties", "Suggested", "Notes"] as const;
+const tabs = ["Timeline", "WhatsApp", "Documents", "Viewings", "Matched Properties", "Suggested", "Notes"] as const;
 
 const matchCardContainerVariants = {
   hidden: {},
@@ -110,6 +111,18 @@ export function LeadDetail({ leadId }: LeadDetailProps) {
   const activities = useQuery(api.activities.listForLead, hasDeleted ? "skip" : { leadId });
   const matches = useQuery(api.matches.listForLead, hasDeleted ? "skip" : { leadId });
   const scoreBreakdown = useQuery(api.leadScoring.getScoreBreakdown, hasDeleted ? "skip" : { leadId });
+  // The WhatsApp tab only shows once the lead has messaged the company number.
+  const whatsappChat = useQuery(api.whatsappAgent.forLead, hasDeleted ? "skip" : { leadId });
+  const visibleTabs = tabs.filter((tab) => tab !== "WhatsApp" || !!whatsappChat);
+  // Handover alerts link to ?tab=whatsapp so the agent lands on the chat.
+  const tabParam = useSearchParams().get("tab");
+  useEffect(() => {
+    if (tabParam === "whatsapp") setActiveTab("WhatsApp");
+  }, [tabParam]);
+  // No chat for this lead after all: show the timeline instead.
+  useEffect(() => {
+    if (whatsappChat === null && activeTab === "WhatsApp") setActiveTab("Timeline");
+  }, [whatsappChat, activeTab]);
   const properties = useQuery(api.properties.list, (drawerOpen || viewPropertyId) ? {} : "skip");
   // Support both paginated response shape and legacy array shape
   const propertiesArray: Array<{ _id: Id<"properties">; title: string; listingType: string; location: string; [k: string]: unknown }> =
@@ -440,7 +453,7 @@ export function LeadDetail({ leadId }: LeadDetailProps) {
           rather than squeezing the labels into each other. */}
       <div className="border-b border-border">
         <div className="relative flex gap-6 overflow-x-auto" style={{ scrollbarWidth: "none" }}>
-          {tabs.map((tab) => (
+          {visibleTabs.map((tab) => (
             <button
               key={tab}
               className={`relative shrink-0 whitespace-nowrap pb-3 text-sm font-medium transition-colors duration-150 ${
@@ -549,6 +562,12 @@ export function LeadDetail({ leadId }: LeadDetailProps) {
             <Suspense fallback={<div className="flex items-center justify-center py-12"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" /></div>}>
               <PropertySuggestions leadId={leadId} onCompareSelect={handleOpenComparison} />
             </Suspense>
+          </motion.div>
+        )}
+
+        {activeTab === "WhatsApp" && (
+          <motion.div key="whatsapp" variants={tabContentVariants} initial="initial" animate="animate" exit="exit">
+            <WhatsAppChat leadId={leadId} />
           </motion.div>
         )}
 

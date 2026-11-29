@@ -1,0 +1,306 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useMutation, useQuery } from "convex/react";
+import { Check, Copy, Loader2 } from "lucide-react";
+import { api } from "../../../../../convex/_generated/api";
+import { Id } from "../../../../../convex/_generated/dataModel";
+import { useAuth } from "@/hooks/useAuth";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
+import { animatedToast } from "@/components/ui/animated-toaster";
+import { getErrorMessage } from "@/lib/errors";
+
+type Form = {
+  enabled: boolean;
+  phoneNumberId: string;
+  agentName: string;
+  model: string;
+  llmBaseUrl: string;
+  defaultAgentUserId: Id<"users"> | null;
+  accessToken: string;
+  appSecret: string;
+  llmApiKey: string;
+};
+
+/**
+ * Connect the agency's WhatsApp number to Tadiwa. Secrets are encrypted when
+ * saved and never shown again: the fields only say whether each is saved.
+ */
+export default function WhatsAppSettingsPage() {
+  const router = useRouter();
+  const { user, isLoading: authLoading } = useAuth();
+  const isAdmin = user?.role === "admin";
+  const settings = useQuery(api.whatsappSettings.get, isAdmin ? {} : "skip");
+  const users = useQuery(api.users.adminListUsers, isAdmin ? {} : "skip");
+  const save = useMutation(api.whatsappSettings.save);
+  const [form, setForm] = useState<Form | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!authLoading && !isAdmin) router.replace("/app/dashboard");
+  }, [authLoading, isAdmin, router]);
+
+  // Seed the form once; secrets always start blank.
+  useEffect(() => {
+    if (settings && !form) {
+      setForm({
+        enabled: settings.enabled,
+        phoneNumberId: settings.phoneNumberId,
+        agentName: settings.agentName,
+        model: settings.model,
+        llmBaseUrl: settings.llmBaseUrl,
+        defaultAgentUserId: settings.defaultAgentUserId,
+        accessToken: "",
+        appSecret: "",
+        llmApiKey: "",
+      });
+    }
+  }, [settings, form]);
+
+  if (authLoading || !isAdmin || !settings || !form) {
+    return (
+      <div className="flex items-center justify-center py-12">
+        <Loader2 className="h-8 w-8 animate-spin text-primary-ink" />
+      </div>
+    );
+  }
+
+  const set = <K extends keyof Form>(key: K, value: Form[K]) => setForm({ ...form, [key]: value });
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      await save(form);
+      setForm({ ...form, accessToken: "", appSecret: "", llmApiKey: "" });
+      animatedToast.success("WhatsApp settings saved");
+    } catch (err) {
+      animatedToast.error(getErrorMessage(err, "Couldn't save the WhatsApp settings"));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const agentName = form.agentName.trim() || settings.defaults.agentName;
+  const activeUsers = (users ?? []).filter((u) => u.isActive);
+
+  return (
+    <div className="space-y-6 max-w-3xl">
+      <div className="space-y-1">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-h1">WhatsApp</h1>
+          {settings.connected ? (
+            <Badge variant="success">Connected</Badge>
+          ) : (
+            <Badge variant="neutral">Not connected</Badge>
+          )}
+        </div>
+        <p className="text-sm text-text-muted">
+          Connect your WhatsApp Business number so {agentName} can answer enquiries, add them as leads and hand them to
+          your agents.
+        </p>
+      </div>
+
+      {!settings.canStoreSecrets && (
+        <Card className="border-warning/40">
+          <CardContent className="p-4 text-sm">
+            This system can&apos;t store secrets yet. Ask LayerSync to set the encryption key, then come back here.
+          </CardContent>
+        </Card>
+      )}
+
+      <Card>
+        <CardHeader>
+          <h2 className="text-h3">Meta WhatsApp Cloud API</h2>
+          <p className="text-sm text-text-muted">
+            From your app on developers.facebook.com, under WhatsApp &gt; API Setup.
+          </p>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <Field label="Phone number ID" hint="The long number shown next to your WhatsApp number, not the phone number itself.">
+            <Input
+              value={form.phoneNumberId}
+              onChange={(e) => set("phoneNumberId", e.target.value)}
+              placeholder="e.g. 106540352242922"
+              inputMode="numeric"
+            />
+          </Field>
+          <SecretField
+            label="Access token"
+            hint="A permanent token from a System User with whatsapp_business_messaging."
+            saved={settings.saved.accessToken}
+            value={form.accessToken}
+            onChange={(v) => set("accessToken", v)}
+          />
+          <SecretField
+            label="App secret"
+            hint="App settings > Basic > App secret. Used to check that messages really come from Meta."
+            saved={settings.saved.appSecret}
+            value={form.appSecret}
+            onChange={(v) => set("appSecret", v)}
+          />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <h2 className="text-h3">{agentName}</h2>
+          <p className="text-sm text-text-muted">The assistant that replies first, and who gets leads with no listing agent.</p>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <label className="flex items-start gap-3 text-sm">
+            <input
+              type="checkbox"
+              className="mt-0.5 h-4 w-4 accent-[var(--primary-600)]"
+              checked={form.enabled}
+              onChange={(e) => set("enabled", e.target.checked)}
+            />
+            <span>
+              <span className="font-medium">{agentName} replies to new messages</span>
+              <span className="block text-text-muted">
+                When off, messages still become leads and alert the agent, who replies from the lead&apos;s WhatsApp tab.
+              </span>
+            </span>
+          </label>
+          <Field
+            label="Model"
+            hint="Any model that supports tool calling, named the way your provider names it. On OpenRouter, e.g. anthropic/claude-sonnet-4.5, google/gemini-2.5-flash or openai/gpt-4o-mini."
+          >
+            <Input value={form.model} onChange={(e) => set("model", e.target.value)} placeholder="e.g. anthropic/claude-sonnet-4.5" />
+          </Field>
+          <SecretField
+            label="Model API key"
+            hint="From your provider, e.g. openrouter.ai > Keys. Pays for the replies."
+            saved={settings.saved.llmApiKey}
+            value={form.llmApiKey}
+            onChange={(v) => set("llmApiKey", v)}
+          />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="API address" hint="Leave blank for OpenRouter. Any OpenAI-compatible API works.">
+              <Input
+                value={form.llmBaseUrl}
+                onChange={(e) => set("llmBaseUrl", e.target.value)}
+                placeholder={settings.defaults.llmBaseUrl}
+              />
+            </Field>
+            <Field label="Assistant name">
+              <Input
+                value={form.agentName}
+                onChange={(e) => set("agentName", e.target.value)}
+                placeholder={settings.defaults.agentName}
+              />
+            </Field>
+          </div>
+          <Field label="Leads with no listing agent go to">
+            <Select
+              value={form.defaultAgentUserId ?? ""}
+              onChange={(e) => set("defaultAgentUserId", (e.target.value || null) as Id<"users"> | null)}
+            >
+              <option value="">The first admin</option>
+              {activeUsers.map((u) => (
+                <option key={u._id} value={u._id}>
+                  {u.fullName || u.name || u.email}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </CardContent>
+      </Card>
+
+      <div className="flex justify-end">
+        <Button onClick={handleSave} disabled={saving}>
+          {saving ? "Saving…" : "Save"}
+        </Button>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <h2 className="text-h3">Webhook</h2>
+          <p className="text-sm text-text-muted">
+            In Meta, open WhatsApp &gt; Configuration, paste these two values, press Verify and save, then subscribe to
+            the <span className="font-medium text-text">messages</span> field.
+          </p>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {settings.verifyToken && settings.webhookUrl ? (
+            <>
+              <CopyField label="Callback URL" value={settings.webhookUrl} />
+              <CopyField label="Verify token" value={settings.verifyToken} />
+            </>
+          ) : (
+            <p className="text-sm text-text-muted">Save your phone number ID first and these will appear here.</p>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <div className="space-y-1.5">
+      <Label>{label}</Label>
+      {children}
+      {hint ? <p className="text-xs text-text-muted">{hint}</p> : null}
+    </div>
+  );
+}
+
+function SecretField({
+  label,
+  hint,
+  saved,
+  value,
+  onChange,
+}: {
+  label: string;
+  hint: string;
+  saved: boolean;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <Field label={label} hint={hint}>
+      <div className="relative">
+        <Input
+          type="password"
+          autoComplete="off"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={saved ? "Saved. Type a new one to replace it" : "Paste it here"}
+        />
+        {saved && !value ? (
+          <Check className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--status-success-fg)]" />
+        ) : null}
+      </div>
+    </Field>
+  );
+}
+
+function CopyField({ label, value }: { label: string; value: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      animatedToast.error("Couldn't copy. Select the text and copy it instead.");
+    }
+  };
+  return (
+    <Field label={label}>
+      <div className="flex gap-2">
+        <Input readOnly value={value} onFocus={(e) => e.target.select()} className="font-mono text-xs" />
+        <Button variant="secondary" onClick={copy} aria-label={`Copy ${label.toLowerCase()}`}>
+          {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+        </Button>
+      </div>
+    </Field>
+  );
+}

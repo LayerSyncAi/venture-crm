@@ -27,7 +27,7 @@ const LEADS_PER_CONTACT = 50;
 const ACTIVITIES_PER_LEAD = 200;
 
 /** Everything the org holds on a number, whoever owns it. */
-async function findByPhone(ctx: QueryCtx, orgId: Id<"organizations">, phone: string) {
+export async function findByPhone(ctx: QueryCtx, orgId: Id<"organizations">, phone: string) {
   const contacts = new Map<Id<"contacts">, Doc<"contacts">>();
   const leads = new Map<Id<"leads">, Doc<"leads">>();
 

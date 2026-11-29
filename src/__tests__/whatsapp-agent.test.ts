@@ -1,0 +1,172 @@
+import { describe, it, expect } from "vitest";
+import { createHmac } from "node:crypto";
+import {
+  verifyMetaSignature,
+  parseWebhook,
+  findListingLink,
+  mergeNotes,
+  parseBudget,
+  windowOpen,
+  needsPersonForType,
+  SERVICE_WINDOW_MS,
+} from "../../convex/lib/whatsappAgent";
+
+describe("verifyMetaSignature", () => {
+  const secret = "app-secret";
+  const body = JSON.stringify({ object: "whatsapp_business_account" });
+  const sig = "sha256=" + createHmac("sha256", secret).update(body).digest("hex");
+
+  it("accepts Meta's signature", async () => {
+    expect(await verifyMetaSignature(body, sig, secret)).toBe(true);
+  });
+  it("rejects a tampered body, a wrong secret or a missing header", async () => {
+    expect(await verifyMetaSignature(body + " ", sig, secret)).toBe(false);
+    expect(await verifyMetaSignature(body, sig, "other")).toBe(false);
+    expect(await verifyMetaSignature(body, null, secret)).toBe(false);
+    expect(await verifyMetaSignature(body, "abc", secret)).toBe(false);
+  });
+});
+
+describe("parseWebhook", () => {
+  it("reads text messages with the sender's name", () => {
+    const { messages, statuses } = parseWebhook({
+      entry: [
+        {
+          changes: [
+            {
+              value: {
+                contacts: [{ wa_id: "263771234567", profile: { name: "Rudo" } }],
+                messages: [
+                  { id: "wamid.1", from: "263771234567", timestamp: "1700000000", type: "text", text: { body: "Hi" } },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    expect(statuses).toEqual([]);
+    expect(messages).toEqual([
+      {
+        waMessageId: "wamid.1",
+        waId: "263771234567",
+        userId: undefined,
+        profileName: "Rudo",
+        type: "text",
+        text: "Hi",
+        timestamp: 1700000000000,
+      },
+    ]);
+  });
+
+  it("reads button replies, media captions, username-only senders and statuses", () => {
+    const { messages, statuses } = parseWebhook({
+      entry: [
+        {
+          changes: [
+            {
+              value: {
+                contacts: [{ user_id: "ZW.123", profile: { name: "T" } }],
+                messages: [
+                  { id: "a", from_user_id: "ZW.123", type: "interactive", interactive: { button_reply: { title: "Yes" } } },
+                  { id: "b", from_user_id: "ZW.123", type: "image", image: { caption: "This one" } },
+                  { id: "c", from_user_id: "ZW.123", type: "audio", audio: {} },
+                ],
+                statuses: [{ id: "wamid.out", status: "failed", errors: [{ title: "Re-engagement message" }] }],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    expect(messages.map((m) => [m.type, m.text, m.userId])).toEqual([
+      ["interactive", "Yes", "ZW.123"],
+      ["image", "This one", "ZW.123"],
+      ["audio", "", "ZW.123"],
+    ]);
+    expect(statuses).toEqual([{ waMessageId: "wamid.out", status: "failed", error: "Re-engagement message" }]);
+  });
+
+  it("says which business number the events are for", () => {
+    const { phoneNumberId } = parseWebhook({
+      entry: [{ changes: [{ value: { metadata: { phone_number_id: "106540352242922" }, messages: [] } }] }],
+    });
+    expect(phoneNumberId).toBe("106540352242922");
+  });
+
+  it("ignores junk", () => {
+    expect(parseWebhook(null)).toEqual({ messages: [], statuses: [] });
+    expect(parseWebhook({ entry: "x" })).toEqual({ messages: [], statuses: [] });
+  });
+});
+
+describe("findListingLink", () => {
+  it("finds a Property Book listing, its reference and that it's a rental", () => {
+    const link = findListingLink(
+      "Hi, I'm interested in https://www.propertybook.co.zw/property/office-space-to-rent-in-avondale-lcre0175. Is it available?"
+    );
+    expect(link).toEqual({
+      portal: "propertybook",
+      url: "https://www.propertybook.co.zw/property/office-space-to-rent-in-avondale-lcre0175",
+      ref: "LCRE0175",
+      interestType: "rent",
+    });
+  });
+  it("finds a property.co.zw link", () => {
+    const link = findListingLink("see https://www.property.co.zw/for-sale/houses/harare/borrowdale/123");
+    expect(link?.portal).toBe("property_co_zw");
+    expect(link?.interestType).toBe("buy");
+    expect(link?.ref).toBeUndefined();
+  });
+  it("returns null with no portal link", () => {
+    expect(findListingLink("Hello, do you have offices in Avondale?")).toBeNull();
+    expect(findListingLink("https://example.com/property")).toBeNull();
+  });
+});
+
+describe("mergeNotes", () => {
+  it("adds the WhatsApp block after the agent's notes, then replaces only that block", () => {
+    const first = mergeNotes("Called them on Monday.", "Budget: USD 1,500");
+    expect(first).toContain("Called them on Monday.");
+    expect(first).toContain("Budget: USD 1,500");
+    const second = mergeNotes(first + "\nFollow up Friday.", "Budget: USD 2,000");
+    expect(second).toContain("Called them on Monday.");
+    expect(second).toContain("Follow up Friday.");
+    expect(second).toContain("Budget: USD 2,000");
+    expect(second).not.toContain("USD 1,500");
+  });
+});
+
+describe("parseBudget", () => {
+  it("reads ranges, k shorthand and currency", () => {
+    expect(parseBudget("USD 1,500 - 2,000")).toEqual({ min: 1500, max: 2000, currency: "USD" });
+    expect(parseBudget("$2k")).toEqual({ min: 2000, max: 2000, currency: "USD" });
+    expect(parseBudget("ZiG 30000")).toEqual({ min: 30000, max: 30000, currency: "ZiG" });
+  });
+  it("ignores room counts", () => {
+    expect(parseBudget("$600 for a 2-bed")).toEqual({ min: 600, max: 600, currency: "USD" });
+  });
+  it("doesn't read 'monthly' as millions", () => {
+    expect(parseBudget("$1500 monthly")).toEqual({ min: 1500, max: 1500, currency: "USD" });
+  });
+  it("handles nothing useful", () => {
+    expect(parseBudget(undefined)).toEqual({});
+    expect(parseBudget("flexible")).toEqual({ currency: undefined });
+  });
+});
+
+describe("the 24-hour window and message types", () => {
+  it("is open within 24 hours of the lead's last message", () => {
+    const now = Date.now();
+    expect(windowOpen(now - 60_000, now)).toBe(true);
+    expect(windowOpen(now - SERVICE_WINDOW_MS - 1, now)).toBe(false);
+    expect(windowOpen(undefined, now)).toBe(false);
+  });
+  it("sends voice notes and files to a person", () => {
+    expect(needsPersonForType("text")).toBe(false);
+    expect(needsPersonForType("audio")).toBe(true);
+    expect(needsPersonForType("document")).toBe(true);
+    expect(needsPersonForType("reaction")).toBe(false);
+    expect(needsPersonForType("unsupported")).toBe(false);
+  });
+});

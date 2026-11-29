@@ -1,0 +1,91 @@
+# WhatsApp sales agent (Tadiwa)
+
+Tadiwa answers people who message the company WhatsApp number. Most of them
+come from a listing on Property Book or property.co.zw. Tadiwa:
+
+1. puts them in the CRM as a WhatsApp lead, linked to the listing and owned
+   by that listing's agent;
+2. asks the qualifying questions (commercial rentals first, residential
+   rentals too) and saves the answers on the lead;
+3. hands the chat to a person, with a short summary, when it should: when
+   the lead asks for a person, wants to view, negotiate or talk terms,
+   sends a voice note or file, or asks something Tadiwa can't answer.
+
+The agent gets an in-app and push alert ("WhatsApp lead for you: …") that
+opens the lead's **WhatsApp** tab. From there they can read the whole chat,
+reply on WhatsApp, and hand the chat back to Tadiwa.
+
+Tadiwa never makes up property details, never gives the exact address, and
+never books viewings or quotes prices. It collects preferred times and hands
+the chat over.
+
+Code: `convex/whatsappAgent.ts`, settings in `convex/whatsappSettings.ts`
+and `src/app/app/admin/whatsapp/page.tsx`, helpers and the prompt in
+`convex/lib/whatsappAgent.ts`, chat view in
+`src/components/leads/whatsapp-chat.tsx`.
+
+## Which Meta account
+
+The WhatsApp number belongs to a Meta Business portfolio, so the live
+number should sit in **Venture Management's** portfolio: their name shows
+in WhatsApp, and they keep the number if they ever leave. For the test run
+any developer account and Meta's test number are fine. Each agency's
+settings are separate, so moving from the test number to Venture's own is
+just new values on the settings page.
+
+## One-time setup (LayerSync)
+
+Secrets are encrypted with the deployment's `NOTIFY_SECRET_KEY`, the same
+key that protects agencies' SMS accounts. If it isn't set yet:
+
+```sh
+npx convex env set NOTIFY_SECRET_KEY "$(node -e "console.log(require('crypto').randomBytes(32).toString('base64'))")"
+```
+
+Don't change it afterwards, or saved secrets can no longer be read.
+
+## Connecting a number (agency admin)
+
+1. **Meta app.** At developers.facebook.com, create an app of type
+   Business and add the WhatsApp product. Under WhatsApp > API Setup you
+   get the number's **Phone number ID** and a temporary access token. For a
+   token that doesn't expire, create a System User in Business Settings with
+   the `whatsapp_business_messaging` permission.
+2. **Test phones.** On the test number, add and verify the phones you'll
+   test from in API Setup (up to 5).
+3. **Model.** Tadiwa works with any model that supports tool calling, through
+   any OpenAI-compatible API. OpenRouter is the default and reaches Claude,
+   Gemini, GPT, Llama and others with one key: create a key at openrouter.ai
+   and pick a model id there (e.g. `anthropic/claude-sonnet-4.5`,
+   `google/gemini-2.5-flash`). Switching model later is a change on the
+   settings page, no code.
+4. **Settings page.** In the CRM, open **Admin > WhatsApp**. Enter the
+   phone number ID, access token, app secret (App settings > Basic), the
+   model and its API key (and the API address if you're not using
+   OpenRouter), and press Save. Secrets are encrypted and never shown
+   again; leave a field blank to keep what's saved.
+5. **Webhook.** The settings page now shows a Callback URL and Verify
+   token. Paste both into Meta under WhatsApp > Configuration, press Verify
+   and save, then subscribe to the **messages** field.
+6. **Try it.** From a verified phone, message the number, for example "Hi,
+   is this still available? https://www.propertybook.co.zw/…". Within a few
+   seconds Tadiwa replies, and the lead shows up in Leads with source
+   WhatsApp. Answer a couple of questions, then say "can I view it on
+   Thursday?". Tadiwa hands over and the agent gets the alert.
+
+## Notes
+
+- Messages are matched to the agency by the phone number id Meta sends with
+  each one. Messages for a number no agency has connected are ignored (see
+  the Convex logs).
+- With "replies to new messages" switched off, messages still become leads
+  and alert the agent, who replies from the lead's WhatsApp tab.
+- WhatsApp only allows free-form replies within 24 hours of the lead's last
+  message. After that the reply box explains why it's closed. Message
+  templates for later follow-ups are a next step.
+- While a person has the chat, Tadiwa stays quiet. If nobody from the team
+  has replied for 12 hours and the lead writes again, Tadiwa sends one
+  polite "your agent will be in touch" message.
+- If the model call fails, the chat is handed over (reason "error") and the
+  lead gets a polite holding message, so nobody is left without a reply.
+- Each conversation stops getting AI replies after 40 and is handed over.
