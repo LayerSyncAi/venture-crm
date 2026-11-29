@@ -655,7 +655,8 @@ async function callModel(
       messages,
       tools: AGENT_TOOLS,
       temperature: 0.4,
-      max_tokens: 500,
+      // Replies are a few short sentences; the cap still leaves room for tool calls.
+      max_tokens: 300,
       // OpenRouter: only use providers that support every parameter sent
       // (some cheap endpoints silently drop tools).
       ...(/openrouter\.ai/.test(base) ? { provider: { require_parameters: true } } : {}),
