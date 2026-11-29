@@ -117,7 +117,53 @@ export default function PrivacyPolicyPage() {
         </p>
       </LegalSection>
 
-      <LegalSection heading="7. Data retention">
+      <LegalSection heading="7. WhatsApp enquiries">
+        <p>
+          A Customer can connect its WhatsApp Business number to the Service so
+          that an AI assistant answers people who message the agency, for
+          example about a listing they saw on a property portal. When you
+          message such a number:
+        </p>
+        <ul className="list-disc space-y-1 pl-5">
+          <li>
+            <strong>What we keep:</strong> your WhatsApp phone number (or
+            WhatsApp user id), your WhatsApp profile name, the messages you
+            send and receive in that chat, delivery statuses, and the details
+            you choose to share, such as your name, budget, timing, preferred
+            areas and the listing link you asked about.
+          </li>
+          <li>
+            <strong>Why:</strong> to answer your property enquiry, record you as
+            an enquiry (a lead) in the agency&rsquo;s CRM, and pass the chat to
+            one of the agency&rsquo;s agents when you need a person. We do not
+            use these messages for advertising and we do not sell them.
+          </li>
+          <li>
+            <strong>Who processes it:</strong> messages travel through
+            Meta&rsquo;s WhatsApp Business Platform. To write replies, the
+            recent messages in the chat, the agency&rsquo;s name and the link
+            and title of the listing you asked about are sent to an AI model provider chosen by the agency
+            (through OpenRouter by default). Exact property addresses are not
+            sent to the AI provider.
+          </li>
+          <li>
+            <strong>A person can always take over:</strong> you can ask to speak
+            to a person at any time, and the agency&rsquo;s staff can read the
+            chat and reply themselves.
+          </li>
+          <li>
+            <strong>Deletion:</strong> to have your WhatsApp chat and enquiry
+            deleted, ask the agency in the chat or email{" "}
+            <a href="mailto:support@layersyncai.com" className="underline">
+              support@layersyncai.com
+            </a>{" "}
+            with the number you messaged from. We will confirm and delete it,
+            except records we must keep by law.
+          </li>
+        </ul>
+      </LegalSection>
+
+      <LegalSection heading="8. Data retention">
         <p>
           We retain personal information for as long as the Customer&rsquo;s
           account is active and as needed to provide the Service. When an account
@@ -126,7 +172,7 @@ export default function PrivacyPolicyPage() {
         </p>
       </LegalSection>
 
-      <LegalSection heading="8. Security">
+      <LegalSection heading="9. Security">
         <p>
           We use technical and organisational measures including encryption in
           transit, hashed credentials, access controls scoped to each
@@ -136,7 +182,7 @@ export default function PrivacyPolicyPage() {
         </p>
       </LegalSection>
 
-      <LegalSection heading="9. Your rights">
+      <LegalSection heading="10. Your rights">
         <p>
           Subject to applicable law, individuals may request access to,
           correction of, or deletion of their personal information. Because the
@@ -156,7 +202,7 @@ export default function PrivacyPolicyPage() {
         </p>
       </LegalSection>
 
-      <LegalSection heading="10. International transfers">
+      <LegalSection heading="11. International transfers">
         <p>
           Some sub-processors may store or process data outside Zimbabwe. Where
           this occurs we take steps to ensure an appropriate level of protection
@@ -164,7 +210,7 @@ export default function PrivacyPolicyPage() {
         </p>
       </LegalSection>
 
-      <LegalSection heading="11. Changes to this policy">
+      <LegalSection heading="12. Changes to this policy">
         <p>
           We may update this policy from time to time. When we make material
           changes we will update the version above and may require renewed
@@ -172,7 +218,7 @@ export default function PrivacyPolicyPage() {
         </p>
       </LegalSection>
 
-      <LegalSection heading="12. Contact">
+      <LegalSection heading="13. Contact">
         <p>
           For privacy questions, contact your organisation administrator or
           LayerSync at{" "}
