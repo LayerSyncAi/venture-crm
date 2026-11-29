@@ -656,6 +656,9 @@ async function callModel(
       tools: AGENT_TOOLS,
       temperature: 0.4,
       max_tokens: 500,
+      // OpenRouter: only use providers that support every parameter sent
+      // (some cheap endpoints silently drop tools).
+      ...(/openrouter\.ai/.test(base) ? { provider: { require_parameters: true } } : {}),
     }),
   });
   if (!res.ok) throw new Error(`Model call failed: ${res.status} ${(await res.text()).slice(0, 300)}`);
