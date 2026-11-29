@@ -17,6 +17,18 @@ export const DEFAULT_AGENT_NAME = "Tadiwa";
 // most models (Claude, Gemini, GPT, Llama, Mistral...) with one key.
 export const DEFAULT_LLM_BASE_URL = "https://openrouter.ai/api/v1";
 
+/**
+ * Low-cost OpenRouter models whose listings say they support tool calling,
+ * offered until the admin saves their own list. Checked November 2026.
+ */
+export const SUGGESTED_MODELS = [
+  { label: "DeepSeek V4.1 Flash", model: "deepseek/deepseek-v4.1-flash" },
+  { label: "Kimi K2.6", model: "moonshotai/kimi-k2.6" },
+  { label: "Qwen 3.7 Flash", model: "qwen/qwen3.7-flash" },
+  { label: "Gemini 2.5 Flash Lite", model: "google/gemini-2.5-flash-lite" },
+];
+const MAX_MODELS = 12;
+
 export async function settingsForOrg(ctx: QueryCtx, orgId: Id<"organizations">): Promise<Doc<"waSettings"> | null> {
   return await ctx.db
     .query("waSettings")
@@ -43,6 +55,7 @@ export const get = query({
       phoneNumberId: s?.phoneNumberId ?? "",
       agentName: s?.agentName ?? "",
       model: s?.model ?? "",
+      models: s?.models ?? SUGGESTED_MODELS,
       llmBaseUrl: s?.llmBaseUrl ?? "",
       defaultAgentUserId: s?.defaultAgentUserId ?? null,
       verifyToken: s?.verifyToken ?? null,
@@ -66,6 +79,7 @@ export const save = mutation({
     phoneNumberId: v.string(),
     agentName: v.string(),
     model: v.string(),
+    models: v.array(v.object({ label: v.string(), model: v.string() })),
     llmBaseUrl: v.string(),
     defaultAgentUserId: v.union(v.null(), v.id("users")),
     // Blank keeps the saved value.
@@ -84,8 +98,15 @@ export const save = mutation({
       .withIndex("by_phone_number_id", (q) => q.eq("phoneNumberId", phoneNumberId))
       .first();
     if (taken && taken.orgId !== user.orgId) throw new ConvexError("That number is already connected to another agency");
+    const models = args.models
+      .map((m) => ({ label: m.label.trim(), model: m.model.trim() }))
+      .filter((m) => m.model)
+      .map((m) => ({ ...m, label: m.label || m.model }));
+    if (models.length > MAX_MODELS) throw new ConvexError(`Keep at most ${MAX_MODELS} models`);
+    if (new Set(models.map((m) => m.model)).size !== models.length) throw new ConvexError("That model is in the list twice");
     const model = args.model.trim();
-    if (!model) throw new ConvexError("Choose the model Tadiwa should use, e.g. anthropic/claude-sonnet-4.5 on OpenRouter");
+    if (!model) throw new ConvexError("Pick which model Tadiwa should use");
+    if (!models.some((m) => m.model === model)) throw new ConvexError("The active model has to be one from the list");
     const llmBaseUrl = args.llmBaseUrl.trim().replace(/\/+$/, "");
     if (llmBaseUrl && !/^https:\/\/[^\s/]+/.test(llmBaseUrl)) {
       throw new ConvexError("The API address should start with https://");
@@ -111,6 +132,7 @@ export const save = mutation({
       phoneNumberId,
       agentName: args.agentName.trim() || undefined,
       model,
+      models,
       llmBaseUrl: llmBaseUrl || undefined,
       defaultAgentUserId: args.defaultAgentUserId ?? undefined,
       ...sealed,

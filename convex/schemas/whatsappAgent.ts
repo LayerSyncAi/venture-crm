@@ -26,6 +26,8 @@ export const whatsappAgentTables = {
     // Any model on any OpenAI-compatible chat completions API, e.g.
     // OpenRouter's "anthropic/claude-sonnet-4.5" or "google/gemini-2.5-flash".
     model: v.optional(v.string()),
+    // The models the admin keeps to choose from; `model` is the active one.
+    models: v.optional(v.array(v.object({ label: v.string(), model: v.string() }))),
     // Default: OpenRouter.
     llmBaseUrl: v.optional(v.string()),
     // Who gets leads when the listing has no agent (default: first admin).

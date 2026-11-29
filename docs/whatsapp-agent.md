@@ -54,11 +54,13 @@ Don't change it afterwards, or saved secrets can no longer be read.
 2. **Test phones.** On the test number, add and verify the phones you'll
    test from in API Setup (up to 5).
 3. **Model.** Tadiwa works with any model that supports tool calling, through
-   any OpenAI-compatible API. OpenRouter is the default and reaches Claude,
-   Gemini, GPT, Llama and others with one key: create a key at openrouter.ai
-   and pick a model id there (e.g. `anthropic/claude-sonnet-4.5`,
-   `google/gemini-2.5-flash`). Switching model later is a change on the
-   settings page, no code.
+   any OpenAI-compatible API. OpenRouter is the default and reaches most
+   models with one key: create a key at openrouter.ai. The settings page
+   starts with four low-cost models whose listings show tool calling
+   (DeepSeek V4.1 Flash, Kimi K2.6, Qwen 3.7 Flash, Gemini 2.5 Flash Lite).
+   Pick one as active, add or edit others, and switch any time by picking a
+   different one. On OpenRouter, Tadiwa only uses providers that honour
+   tool calling for the chosen model.
 4. **Settings page.** In the CRM, open **Admin > WhatsApp**. Enter the
    phone number ID, access token, app secret (App settings > Basic), the
    model and its API key (and the API address if you're not using

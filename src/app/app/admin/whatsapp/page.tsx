@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useMutation, useQuery } from "convex/react";
-import { Check, Copy, Loader2 } from "lucide-react";
+import { Check, Copy, Loader2, Plus, Trash2 } from "lucide-react";
 import { api } from "../../../../../convex/_generated/api";
 import { Id } from "../../../../../convex/_generated/dataModel";
 import { useAuth } from "@/hooks/useAuth";
@@ -16,11 +16,14 @@ import { Select } from "@/components/ui/select";
 import { animatedToast } from "@/components/ui/animated-toaster";
 import { getErrorMessage } from "@/lib/errors";
 
+type ModelOption = { label: string; model: string };
+
 type Form = {
   enabled: boolean;
   phoneNumberId: string;
   agentName: string;
   model: string;
+  models: ModelOption[];
   llmBaseUrl: string;
   defaultAgentUserId: Id<"users"> | null;
   accessToken: string;
@@ -53,7 +56,9 @@ export default function WhatsAppSettingsPage() {
         enabled: settings.enabled,
         phoneNumberId: settings.phoneNumberId,
         agentName: settings.agentName,
-        model: settings.model,
+        // A fresh setup starts on the first suggested model.
+        model: settings.model || settings.models[0]?.model || "",
+        models: settings.models,
         llmBaseUrl: settings.llmBaseUrl,
         defaultAgentUserId: settings.defaultAgentUserId,
         accessToken: "",
@@ -167,12 +172,12 @@ export default function WhatsAppSettingsPage() {
               </span>
             </span>
           </label>
-          <Field
-            label="Model"
-            hint="Any model that supports tool calling, named the way your provider names it. On OpenRouter, e.g. anthropic/claude-sonnet-4.5, google/gemini-2.5-flash or openai/gpt-4o-mini."
-          >
-            <Input value={form.model} onChange={(e) => set("model", e.target.value)} placeholder="e.g. anthropic/claude-sonnet-4.5" />
-          </Field>
+          <ModelList
+            agentName={agentName}
+            models={form.models}
+            active={form.model}
+            onChange={(models, active) => setForm({ ...form, models, model: active })}
+          />
           <SecretField
             label="Model API key"
             hint="From your provider, e.g. openrouter.ai > Keys. Pays for the replies."
@@ -237,6 +242,86 @@ export default function WhatsAppSettingsPage() {
           )}
         </CardContent>
       </Card>
+    </div>
+  );
+}
+
+/**
+ * The models the agency keeps on hand. Switching is picking another row;
+ * rows can be renamed, changed or removed, and any model with tool calling
+ * can be added.
+ */
+function ModelList({
+  agentName,
+  models,
+  active,
+  onChange,
+}: {
+  agentName: string;
+  models: ModelOption[];
+  active: string;
+  onChange: (models: ModelOption[], active: string) => void;
+}) {
+  const update = (i: number, patch: Partial<ModelOption>) => {
+    const next = models.map((m, j) => (j === i ? { ...m, ...patch } : m));
+    // Editing the active row's id keeps it active.
+    const nextActive = patch.model !== undefined && models[i].model === active ? patch.model : active;
+    onChange(next, nextActive);
+  };
+  const remove = (i: number) => {
+    const next = models.filter((_, j) => j !== i);
+    onChange(next, models[i].model === active ? (next[0]?.model ?? "") : active);
+  };
+  return (
+    <div className="space-y-2">
+      <Label>Model</Label>
+      <p className="text-xs text-text-muted">
+        Pick the one {agentName} uses. Any model that supports tool calling works, named the way your provider names it
+        (on OpenRouter, like deepseek/deepseek-v4.1-flash).
+      </p>
+      <div className="space-y-2" role="radiogroup" aria-label="Active model">
+        {models.map((m, i) => {
+          const isActive = !!m.model && m.model === active;
+          return (
+            <div
+              key={i}
+              className={`flex flex-wrap items-center gap-2 rounded-[10px] border p-2 sm:flex-nowrap ${
+                isActive ? "border-primary-600 bg-primary-soft" : "border-border"
+              }`}
+            >
+              <input
+                type="radio"
+                name="active-model"
+                className="h-4 w-4 shrink-0 accent-[var(--primary-600)]"
+                checked={isActive}
+                disabled={!m.model.trim()}
+                onChange={() => onChange(models, m.model)}
+                aria-label={`Use ${m.label || m.model}`}
+              />
+              <Input
+                className="min-w-0 flex-1 sm:max-w-[200px]"
+                value={m.label}
+                onChange={(e) => update(i, { label: e.target.value })}
+                placeholder="Name"
+                aria-label="Model name"
+              />
+              <Input
+                className="min-w-0 flex-[2] font-mono text-xs"
+                value={m.model}
+                onChange={(e) => update(i, { model: e.target.value })}
+                placeholder="provider/model-id"
+                aria-label="Model id"
+              />
+              <Button variant="secondary" onClick={() => remove(i)} aria-label={`Remove ${m.label || "model"}`}>
+                <Trash2 className="h-4 w-4" />
+              </Button>
+            </div>
+          );
+        })}
+      </div>
+      <Button variant="secondary" onClick={() => onChange([...models, { label: "", model: "" }], active)}>
+        <Plus className="mr-1 h-4 w-4" /> Add a model
+      </Button>
     </div>
   );
 }
