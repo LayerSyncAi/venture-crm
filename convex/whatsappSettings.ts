@@ -6,7 +6,8 @@
  * each one is saved.
  */
 import { ConvexError, v } from "convex/values";
-import { internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
+import { action, internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
+import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireAdmin } from "./helpers";
 import { recordAudit } from "./logs";
@@ -50,6 +51,16 @@ export const get = query({
     const user = await requireAdmin(ctx);
     const s = await settingsForOrg(ctx, user.orgId);
     const site = process.env.CONVEX_SITE_URL;
+    // The latest message that WhatsApp refused, so a broken token or an
+    // unverified test phone shows up here instead of only in the logs.
+    const recent = await ctx.db
+      .query("waMessages")
+      .withIndex("by_org", (q) => q.eq("orgId", user.orgId))
+      .order("desc")
+      .take(30);
+    // Only while it's still the latest outcome: a later successful send clears it.
+    const lastOut = recent.find((m) => m.direction === "out" && m.status !== "sending");
+    const failed = lastOut?.status === "failed" ? lastOut : undefined;
     return {
       enabled: s?.enabled ?? true,
       phoneNumberId: s?.phoneNumberId ?? "",
@@ -70,6 +81,7 @@ export const get = query({
       connected: !!(s?.accessTokenSealed && s?.appSecretSealed && s?.llmApiKeySealed && s?.phoneNumberId && s?.model),
       // Encrypting needs the deployment's key, set once by LayerSync.
       canStoreSecrets: !!process.env.NOTIFY_SECRET_KEY,
+      lastSendError: failed ? { error: failed.error ?? "Send failed", at: failed._creationTime } : null,
       defaults: { agentName: DEFAULT_AGENT_NAME, llmBaseUrl: DEFAULT_LLM_BASE_URL },
     };
   },
@@ -245,3 +257,72 @@ export async function unseal(sealed: string | undefined): Promise<string | undef
     return undefined;
   }
 }
+
+// ── Check the connection from the settings page ──────────────────────
+
+export const sealedForAdmin = internalQuery({
+  args: {},
+  returns: sealedRow,
+  handler: async (ctx) => toSealedRow(await settingsForOrg(ctx, (await requireAdmin(ctx)).orgId)),
+});
+
+type Check = { ok: boolean; detail: string };
+
+async function readError(res: Response): Promise<string> {
+  const data = (await res.json().catch(() => ({}))) as { error?: { message?: string } | string };
+  const e = data.error;
+  return (typeof e === "string" ? e : e?.message) ?? `HTTP ${res.status}`;
+}
+
+/**
+ * Try the saved Meta token and model key, so the admin learns which one is
+ * wrong (for example an expired temporary token) without reading logs.
+ */
+export const checkConnection = action({
+  args: {},
+  returns: v.object({ meta: v.object({ ok: v.boolean(), detail: v.string() }), model: v.object({ ok: v.boolean(), detail: v.string() }) }),
+  handler: async (ctx): Promise<{ meta: Check; model: Check }> => {
+    const s = await ctx.runQuery(internal.whatsappSettings.sealedForAdmin, {});
+    if (!s) {
+      const missing = { ok: false, detail: "Save your settings first" };
+      return { meta: missing, model: missing };
+    }
+    const [token, llmKey] = await Promise.all([unseal(s.accessTokenSealed), unseal(s.llmApiKeySealed)]);
+
+    let meta: Check;
+    if (!token) meta = { ok: false, detail: "No access token saved" };
+    else {
+      try {
+        const res = await fetch(
+          `https://graph.facebook.com/${process.env.WHATSAPP_GRAPH_VERSION || "v23.0"}/${s.phoneNumberId}?fields=display_phone_number,verified_name`,
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+        if (res.ok) {
+          const d = (await res.json()) as { display_phone_number?: string; verified_name?: string };
+          meta = { ok: true, detail: `Connected to ${d.verified_name ?? "your number"} ${d.display_phone_number ?? ""}`.trim() };
+        } else {
+          meta = { ok: false, detail: await readError(res) };
+        }
+      } catch (error) {
+        meta = { ok: false, detail: error instanceof Error ? error.message : "Couldn't reach Meta" };
+      }
+    }
+
+    let model: Check;
+    if (!llmKey) model = { ok: false, detail: "No model API key saved" };
+    else {
+      const base = s.llmBaseUrl.replace(/\/+$/, "");
+      try {
+        // OpenRouter has an endpoint that checks the key; elsewhere, listing
+        // models needs a valid key on most providers.
+        const res = await fetch(/openrouter\.ai/.test(base) ? `${base}/key` : `${base}/models`, {
+          headers: { Authorization: `Bearer ${llmKey}` },
+        });
+        model = res.ok ? { ok: true, detail: `Key works. Active model: ${s.model || "none picked"}` } : { ok: false, detail: await readError(res) };
+      } catch (error) {
+        model = { ok: false, detail: error instanceof Error ? error.message : "Couldn't reach the model API" };
+      }
+    }
+    return { meta, model };
+  },
+});

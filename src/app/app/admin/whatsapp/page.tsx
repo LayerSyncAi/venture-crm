@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { useMutation, useQuery } from "convex/react";
+import { useAction, useMutation, useQuery } from "convex/react";
 import { Check, Copy, Loader2, Plus, Trash2 } from "lucide-react";
 import { api } from "../../../../../convex/_generated/api";
 import { Id } from "../../../../../convex/_generated/dataModel";
@@ -17,6 +17,7 @@ import { animatedToast } from "@/components/ui/animated-toaster";
 import { getErrorMessage } from "@/lib/errors";
 
 type ModelOption = { label: string; model: string };
+type CheckResult = { ok: boolean; detail: string };
 
 type Form = {
   enabled: boolean;
@@ -44,6 +45,9 @@ export default function WhatsAppSettingsPage() {
   const settings = useQuery(api.whatsappSettings.get, isAdmin ? {} : "skip");
   const users = useQuery(api.users.adminListUsers, isAdmin ? {} : "skip");
   const save = useMutation(api.whatsappSettings.save);
+  const checkConnection = useAction(api.whatsappSettings.checkConnection);
+  const [checking, setChecking] = useState(false);
+  const [check, setCheck] = useState<{ meta: CheckResult; model: CheckResult } | null>(null);
   const [form, setForm] = useState<Form | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -95,6 +99,17 @@ export default function WhatsAppSettingsPage() {
     }
   };
 
+  const runCheck = async () => {
+    setChecking(true);
+    try {
+      setCheck(await checkConnection({}));
+    } catch (err) {
+      animatedToast.error(getErrorMessage(err, "Couldn't check the connection"));
+    } finally {
+      setChecking(false);
+    }
+  };
+
   const agentName = form.agentName.trim() || settings.defaults.agentName;
   const activeUsers = (users ?? []).filter((u) => u.isActive);
 
@@ -114,6 +129,27 @@ export default function WhatsAppSettingsPage() {
           your agents.
         </p>
       </div>
+
+      {settings.lastSendError && (
+        <Card className="border-warning/40">
+          <CardContent className="p-4 text-sm space-y-1">
+            <p className="font-medium">
+              WhatsApp refused a message on{" "}
+              {new Date(settings.lastSendError.at).toLocaleString(undefined, {
+                day: "numeric",
+                month: "short",
+                hour: "2-digit",
+                minute: "2-digit",
+              })}
+            </p>
+            <p className="text-text-muted break-words">{settings.lastSendError.error}</p>
+            <p className="text-text-muted">
+              An expired access token is the usual cause: save a permanent one below. On Meta&apos;s test number, the
+              phone you message from must also be added under API Setup.
+            </p>
+          </CardContent>
+        </Card>
+      )}
 
       {!settings.canStoreSecrets && (
         <Card className="border-warning/40">
@@ -253,11 +289,22 @@ export default function WhatsAppSettingsPage() {
         </CardContent>
       </Card>
 
-      <div className="flex justify-end">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button variant="secondary" onClick={runCheck} disabled={checking}>
+          {checking ? "Checking…" : "Check connection"}
+        </Button>
         <Button onClick={handleSave} disabled={saving}>
           {saving ? "Saving…" : "Save"}
         </Button>
       </div>
+      {check && (
+        <Card>
+          <CardContent className="p-4 space-y-2 text-sm">
+            <CheckRow label="Meta WhatsApp" result={check.meta} />
+            <CheckRow label="Model" result={check.model} />
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader>
@@ -358,6 +405,18 @@ function ModelList({
       <Button variant="secondary" onClick={() => onChange([...models, { label: "", model: "" }], active)}>
         <Plus className="mr-1 h-4 w-4" /> Add a model
       </Button>
+    </div>
+  );
+}
+
+function CheckRow({ label, result }: { label: string; result: CheckResult }) {
+  return (
+    <div className="flex items-start gap-2">
+      <Badge variant={result.ok ? "success" : "danger"}>{result.ok ? "OK" : "Problem"}</Badge>
+      <p className="min-w-0 break-words">
+        <span className="font-medium">{label}: </span>
+        <span className="text-text-muted">{result.detail}</span>
+      </p>
     </div>
   );
 }
