@@ -26,6 +26,8 @@ type Form = {
   models: ModelOption[];
   llmBaseUrl: string;
   defaultAgentUserId: Id<"users"> | null;
+  followUpTemplate: string;
+  followUpLanguage: string;
   accessToken: string;
   appSecret: string;
   llmApiKey: string;
@@ -61,6 +63,8 @@ export default function WhatsAppSettingsPage() {
         models: settings.models,
         llmBaseUrl: settings.llmBaseUrl,
         defaultAgentUserId: settings.defaultAgentUserId,
+        followUpTemplate: settings.followUpTemplate,
+        followUpLanguage: settings.followUpLanguage,
         accessToken: "",
         appSecret: "",
         llmApiKey: "",
@@ -214,6 +218,38 @@ export default function WhatsAppSettingsPage() {
               ))}
             </Select>
           </Field>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <h2 className="text-h3">Follow-up message</h2>
+          <p className="text-sm text-text-muted">
+            WhatsApp only allows free replies within 24 hours of the lead&apos;s last message. After that, your team can
+            send this approved template from the lead&apos;s WhatsApp tab. Create it in WhatsApp Manager &gt; Message
+            templates, for example: &quot;Hi {"{{1}}"}, are you still looking for a property? Reply here and we&apos;ll pick up
+            where we left off.&quot; {"{{1}}"} becomes the lead&apos;s first name.
+          </p>
+        </CardHeader>
+        <CardContent>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Template name" hint="Exactly as approved, e.g. lead_follow_up. Leave blank to turn this off.">
+              <Input
+                value={form.followUpTemplate}
+                onChange={(e) => set("followUpTemplate", e.target.value)}
+                placeholder="lead_follow_up"
+                className="font-mono text-xs"
+              />
+            </Field>
+            <Field label="Template language" hint="The language code it was approved in.">
+              <Input
+                value={form.followUpLanguage}
+                onChange={(e) => set("followUpLanguage", e.target.value)}
+                placeholder="en"
+                className="font-mono text-xs"
+              />
+            </Field>
+          </div>
         </CardContent>
       </Card>
 

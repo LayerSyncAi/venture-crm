@@ -58,6 +58,8 @@ export const get = query({
       models: s?.models ?? SUGGESTED_MODELS,
       llmBaseUrl: s?.llmBaseUrl ?? "",
       defaultAgentUserId: s?.defaultAgentUserId ?? null,
+      followUpTemplate: s?.followUpTemplate ?? "",
+      followUpLanguage: s?.followUpLanguage ?? "",
       verifyToken: s?.verifyToken ?? null,
       webhookUrl: site ? `${site}/whatsapp/webhook` : null,
       saved: {
@@ -82,6 +84,8 @@ export const save = mutation({
     models: v.array(v.object({ label: v.string(), model: v.string() })),
     llmBaseUrl: v.string(),
     defaultAgentUserId: v.union(v.null(), v.id("users")),
+    followUpTemplate: v.string(),
+    followUpLanguage: v.string(),
     // Blank keeps the saved value.
     accessToken: v.string(),
     appSecret: v.string(),
@@ -116,6 +120,15 @@ export const save = mutation({
       if (!agent || agent.orgId !== user.orgId) throw new ConvexError("Pick someone from your agency");
     }
 
+    const followUpTemplate = args.followUpTemplate.trim();
+    if (followUpTemplate && !/^[a-z0-9_]+$/.test(followUpTemplate)) {
+      throw new ConvexError("Template names are lowercase letters, numbers and underscores, as shown in WhatsApp Manager");
+    }
+    const followUpLanguage = args.followUpLanguage.trim();
+    if (followUpLanguage && !/^[a-z]{2,3}(_[A-Z]{2})?$/.test(followUpLanguage)) {
+      throw new ConvexError("The template language is a code like en or en_US");
+    }
+
     const secrets = { accessToken: args.accessToken.trim(), appSecret: args.appSecret.trim(), llmApiKey: args.llmApiKey.trim() };
     const key = process.env.NOTIFY_SECRET_KEY;
     if ((secrets.accessToken || secrets.appSecret || secrets.llmApiKey) && !key) {
@@ -135,6 +148,8 @@ export const save = mutation({
       models,
       llmBaseUrl: llmBaseUrl || undefined,
       defaultAgentUserId: args.defaultAgentUserId ?? undefined,
+      followUpTemplate: followUpTemplate || undefined,
+      followUpLanguage: followUpLanguage || undefined,
       ...sealed,
       updatedAt: Date.now(),
     };

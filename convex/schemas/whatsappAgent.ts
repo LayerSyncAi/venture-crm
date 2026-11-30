@@ -32,6 +32,11 @@ export const whatsappAgentTables = {
     llmBaseUrl: v.optional(v.string()),
     // Who gets leads when the listing has no agent (default: first admin).
     defaultAgentUserId: v.optional(v.id("users")),
+    // An approved message template (WhatsApp Manager > Message templates)
+    // the team can send after the 24-hour window closes. Its body may have
+    // one variable, {{1}}, filled with the lead's first name.
+    followUpTemplate: v.optional(v.string()),
+    followUpLanguage: v.optional(v.string()),
     updatedAt: v.number(),
   })
     .index("by_org", ["orgId"])
@@ -97,8 +102,14 @@ export const whatsappAgentTables = {
     // Meta's message id: dedupes repeat webhook deliveries and matches
     // delivery statuses to what we sent.
     waMessageId: v.optional(v.string()),
+    // "text", or for what we send: "choices" (tap-to-answer options),
+    // "card" (listing photo and link) or "template".
     type: v.string(),
     body: v.string(),
+    choices: v.optional(v.array(v.string())),
+    mediaUrl: v.optional(v.string()),
+    linkUrl: v.optional(v.string()),
+    template: v.optional(v.object({ name: v.string(), language: v.string(), params: v.array(v.string()) })),
     status: v.optional(v.string()),
     error: v.optional(v.string()),
     createdAt: v.number(),

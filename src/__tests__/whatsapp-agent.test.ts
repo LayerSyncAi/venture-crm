@@ -9,6 +9,8 @@ import {
   windowOpen,
   needsPersonForType,
   SERVICE_WINDOW_MS,
+  cleanChoices,
+  outboundPayload,
 } from "../../convex/lib/whatsappAgent";
 
 describe("verifyMetaSignature", () => {
@@ -168,5 +170,67 @@ describe("the 24-hour window and message types", () => {
     expect(needsPersonForType("document")).toBe(true);
     expect(needsPersonForType("reaction")).toBe(false);
     expect(needsPersonForType("unsupported")).toBe(false);
+  });
+});
+
+describe("interactive messages", () => {
+  it("cleans the options the model offers", () => {
+    expect(cleanChoices([" Rent ", "Buy", "rent", 4, ""])).toEqual(["Rent", "Buy"]);
+    expect(cleanChoices(["Only one"])).toEqual([]);
+    expect(cleanChoices("Rent, Buy")).toEqual([]);
+    expect(cleanChoices(["A very long option that goes on and on", "B"])[0]).toHaveLength(24);
+  });
+  it("sends up to 3 short options as reply buttons", () => {
+    const p = outboundPayload({ type: "choices", body: "Renting or buying?", choices: ["Rent", "Buy"] });
+    expect(p).toEqual({
+      type: "interactive",
+      interactive: {
+        type: "button",
+        body: { text: "Renting or buying?" },
+        action: {
+          buttons: [
+            { type: "reply", reply: { id: "choice_0", title: "Rent" } },
+            { type: "reply", reply: { id: "choice_1", title: "Buy" } },
+          ],
+        },
+      },
+    });
+  });
+  it("sends more or longer options as a list", () => {
+    const p = outboundPayload({ type: "choices", body: "Budget?", choices: ["A", "B", "C", "D"] }) as {
+      interactive: { type: string; action: { sections: { rows: unknown[] }[] } };
+    };
+    expect(p.interactive.type).toBe("list");
+    expect(p.interactive.action.sections[0].rows).toHaveLength(4);
+  });
+  it("sends a listing card with a View listing button, or a captioned photo without a link", () => {
+    const card = outboundPayload({ type: "card", body: "Office in Avondale", mediaUrl: "https://x/1.jpg", linkUrl: "https://pb/l" });
+    expect(card).toMatchObject({
+      type: "interactive",
+      interactive: {
+        type: "cta_url",
+        header: { type: "image", image: { link: "https://x/1.jpg" } },
+        action: { name: "cta_url", parameters: { display_text: "View listing", url: "https://pb/l" } },
+      },
+    });
+    expect(outboundPayload({ type: "card", body: "Office", mediaUrl: "https://x/1.jpg" })).toEqual({
+      type: "image",
+      image: { link: "https://x/1.jpg", caption: "Office" },
+    });
+  });
+  it("sends templates with the lead's first name", () => {
+    expect(
+      outboundPayload({ type: "template", body: "", template: { name: "lead_follow_up", language: "en", params: ["Rudo"] } })
+    ).toEqual({
+      type: "template",
+      template: {
+        name: "lead_follow_up",
+        language: { code: "en" },
+        components: [{ type: "body", parameters: [{ type: "text", text: "Rudo" }] }],
+      },
+    });
+  });
+  it("sends plain text otherwise", () => {
+    expect(outboundPayload({ type: "text", body: "Hi" })).toEqual({ type: "text", text: { preview_url: false, body: "Hi" } });
   });
 });
