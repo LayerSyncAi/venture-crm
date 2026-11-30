@@ -102,6 +102,12 @@ WhatsApp tab (**Send follow-up**), once until the lead answers.
 
 ## Notes
 
+- **Replies stopped?** Open Admin > WhatsApp. It shows the last message
+  WhatsApp refused and why, and **Check connection** tries the saved Meta
+  token and model key. The usual cause is the temporary token from API
+  Setup, which expires after about a day: use a System User token with
+  expiry set to Never.
+
 - Messages are matched to the agency by the phone number id Meta sends with
   each one. Messages for a number no agency has connected are ignored (see
   the Convex logs).
