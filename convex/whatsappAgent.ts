@@ -42,6 +42,8 @@ import { pickOpenLead } from "./lib/whatsappLeads";
 import {
   AGENT_TOOLS,
   HANDOVER_LABELS,
+  cleanChoices,
+  outboundPayload,
   HANDOVER_REASONS,
   HUMAN_QUIET_MS,
   findListingLink,
@@ -54,6 +56,7 @@ import {
   SERVICE_WINDOW_MS,
   type HandoverReason,
   type InboundMessage,
+  type OutboundMessage,
   type Qualification,
   type StatusUpdate,
 } from "./lib/whatsappAgent";
@@ -463,7 +466,8 @@ async function queueOutbound(
   conversationId: Id<"waConversations">,
   sender: "ai" | "staff",
   body: string,
-  staffUserId?: Id<"users">
+  staffUserId?: Id<"users">,
+  extra: Omit<OutboundMessage, "body"> = { type: "text" }
 ): Promise<Id<"waMessages">> {
   const now = Date.now();
   const conv = await ctx.db.get(conversationId);
@@ -474,7 +478,7 @@ async function queueOutbound(
     direction: "out",
     sender,
     staffUserId,
-    type: "text",
+    ...extra,
     body,
     status: "sending",
     createdAt: now,
@@ -532,8 +536,7 @@ export const deliver = internalAction({
       messaging_product: "whatsapp",
       recipient_type: "individual",
       ...recipient,
-      type: "text",
-      text: { preview_url: false, body: job.body },
+      ...outboundPayload(job),
     });
     const sentId = (data.messages as { id?: string }[] | undefined)?.[0]?.id;
     const error = ok ? undefined : ((data.error as { message?: string } | undefined)?.message ?? "Send failed");
@@ -549,7 +552,12 @@ export const deliveryJob = internalQuery({
     v.null(),
     v.object({
       orgId: v.id("organizations"),
+      type: v.string(),
       body: v.string(),
+      choices: v.optional(v.array(v.string())),
+      mediaUrl: v.optional(v.string()),
+      linkUrl: v.optional(v.string()),
+      template: v.optional(v.object({ name: v.string(), language: v.string(), params: v.array(v.string()) })),
       waId: v.optional(v.string()),
       waUserId: v.optional(v.string()),
     })
@@ -559,7 +567,17 @@ export const deliveryJob = internalQuery({
     if (!message || message.status !== "sending") return null;
     const conv = await ctx.db.get(message.conversationId);
     if (!conv) return null;
-    return { orgId: conv.orgId, body: message.body, waId: conv.waId, waUserId: conv.waUserId };
+    return {
+      orgId: conv.orgId,
+      type: message.type,
+      body: message.body,
+      choices: message.choices,
+      mediaUrl: message.mediaUrl,
+      linkUrl: message.linkUrl,
+      template: message.template,
+      waId: conv.waId,
+      waUserId: conv.waUserId,
+    };
   },
 });
 
@@ -614,6 +632,15 @@ export const replyContext = internalQuery({
       .take(HISTORY_MESSAGES);
     recent.reverse();
     const lastIn = [...recent].reverse().find((m) => m.direction === "in");
+    // The listing card: the property's first photo (a public link, as the
+    // portal shows it), its title and the listing link. Sent once per chat.
+    const photo = property?.images.find((url) => url.startsWith("https://"));
+    const cardSent = !!(await ctx.db
+      .query("waMessages")
+      .withIndex("by_conversation", (q) => q.eq("conversationId", conversationId))
+      .filter((q) => q.eq(q.field("type"), "card"))
+      .first());
+    const linkUrl = conv.listingUrl ?? property?.pbSourceUrl;
     return {
       orgId: conv.orgId,
       mode: conv.mode,
@@ -625,9 +652,13 @@ export const replyContext = internalQuery({
       listingAgentName: userName(agent),
       latestInboundId: lastIn?._id,
       latestInboundWaId: lastIn?.waMessageId,
+      card:
+        photo && property && !cardSent
+          ? { mediaUrl: photo, title: property.title, linkUrl: linkUrl?.startsWith("https://") ? linkUrl : undefined }
+          : null,
       history: recent.map((m) => ({
         sender: m.sender,
-        body: m.body || `(${m.type})`,
+        body: m.type === "card" ? "(sent the listing photo and link)" : m.type === "template" ? "(sent a follow-up message)" : m.body || `(${m.type})`,
       })),
     };
   },
@@ -642,7 +673,8 @@ async function callModel(
   messages: ChatMessage[],
   key: string | undefined,
   model: string,
-  baseUrl: string
+  baseUrl: string,
+  tools: readonly unknown[]
 ): Promise<{ content: string | null; toolCalls: ToolCall[] }> {
   if (!key) throw new Error("The model API key isn't saved in Admin > WhatsApp");
   if (!model) throw new Error("No model is chosen in Admin > WhatsApp");
@@ -653,7 +685,7 @@ async function callModel(
     body: JSON.stringify({
       model,
       messages,
-      tools: AGENT_TOOLS,
+      tools,
       temperature: 0.4,
       // Replies are a few short sentences; the cap still leaves room for tool calls.
       max_tokens: 300,
@@ -709,6 +741,7 @@ export const reply = internalAction({
           listing: c.listingUrl ? findListingLink(c.listingUrl) : null,
           listingTitle: c.listingTitle,
           listingAgentName: c.listingAgentName,
+          canSendCard: !!c.card,
           now: new Date(),
         }),
       },
@@ -723,9 +756,12 @@ export const reply = internalAction({
     // Some models write the reply alongside a tool call, then nothing after.
     let textWithTools: string | null = null;
     let handedOver = false;
+    let choices: string[] = [];
+    let cardSent = false;
+    const tools = AGENT_TOOLS.filter((t) => c.card || t.function.name !== "send_listing_card");
     try {
       for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-        const out = await callModel(messages, llmKey, settings.model, settings.llmBaseUrl);
+        const out = await callModel(messages, llmKey, settings.model, settings.llmBaseUrl, tools);
         if (out.toolCalls.length === 0) {
           text = out.content;
           break;
@@ -761,6 +797,14 @@ export const reply = internalAction({
             });
             handedOver = handedOver || did;
             result = "handed over: the agent has been alerted. Now tell the lead who will be in touch.";
+          } else if (call.function.name === "offer_choices") {
+            choices = cleanChoices(a.choices);
+            result = choices.length ? "the options will show under your reply" : "give 2 to 10 short options";
+          } else if (call.function.name === "send_listing_card") {
+            if (c.card && !cardSent) {
+              cardSent = await ctx.runMutation(internal.whatsappAgent.sendCard, { conversationId, ...c.card });
+            }
+            result = cardSent ? "sent: they can see the photo and open the listing" : "not available";
           } else {
             result = "unknown tool";
           }
@@ -796,6 +840,8 @@ export const reply = internalAction({
         messageId,
         handedOver,
         body: body.slice(0, 4000),
+        // Once a person has the chat, plain text is enough.
+        choices: handedOver ? undefined : choices.length ? choices : undefined,
       });
     }
     return null;
@@ -823,9 +869,10 @@ export const sendAiReply = internalMutation({
     messageId: v.id("waMessages"),
     handedOver: v.boolean(),
     body: v.string(),
+    choices: v.optional(v.array(v.string())),
   },
   returns: v.null(),
-  handler: async (ctx, { conversationId, messageId, handedOver, body }) => {
+  handler: async (ctx, { conversationId, messageId, handedOver, body, choices }) => {
     const conv = await ctx.db.get(conversationId);
     if (!conv) return null;
     // While the model was thinking a person may have taken over (unless this
@@ -840,8 +887,25 @@ export const sendAiReply = internalMutation({
     const latestIn = recent.find((m) => m.direction === "in");
     if (latestIn && latestIn._id !== messageId && !handedOver) return null;
     await ctx.db.patch(conversationId, { aiReplies: conv.aiReplies + 1 });
-    await queueOutbound(ctx, conversationId, "ai", body);
+    await queueOutbound(ctx, conversationId, "ai", body, undefined, choices ? { type: "choices", choices } : undefined);
     return null;
+  },
+});
+
+/** Tadiwa's send_listing_card tool: the listing's photo, title and link. */
+export const sendCard = internalMutation({
+  args: {
+    conversationId: v.id("waConversations"),
+    mediaUrl: v.string(),
+    title: v.string(),
+    linkUrl: v.optional(v.string()),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, { conversationId, mediaUrl, title, linkUrl }) => {
+    const conv = await ctx.db.get(conversationId);
+    if (!conv || conv.mode !== "ai") return false;
+    await queueOutbound(ctx, conversationId, "ai", title, undefined, { type: "card", mediaUrl, linkUrl });
+    return true;
   },
 });
 
@@ -966,10 +1030,12 @@ export const forLead = query({
     const staffNames = new Map<string, string>();
     for (const id of staffIds) staffNames.set(id, userName(await ctx.db.get(id)) ?? "Team");
     const now = Date.now();
+    const settings = await settingsForOrg(ctx, conv.orgId);
     return {
       _id: conv._id,
       mode: conv.mode,
-      agentName: agentNameOf(await settingsForOrg(ctx, conv.orgId)),
+      agentName: agentNameOf(settings),
+      followUpTemplate: settings?.followUpTemplate ?? null,
       handoverReason: conv.handoverReason,
       handoverLabel:
         conv.handoverReason && conv.handoverReason in HANDOVER_LABELS
@@ -987,6 +1053,9 @@ export const forLead = query({
         senderName: m.sender === "staff" && m.staffUserId ? staffNames.get(m.staffUserId) : undefined,
         type: m.type,
         body: m.body,
+        choices: m.choices,
+        mediaUrl: m.mediaUrl,
+        linkUrl: m.linkUrl,
         status: m.status,
         error: m.error,
         createdAt: m.createdAt,
@@ -1056,6 +1125,48 @@ export const sendStaffReply = mutation({
   },
 });
 
+/**
+ * After the 24-hour window, the only way to reach the lead on WhatsApp is an
+ * approved template. The team sends the agency's follow-up template from
+ * the chat; when the lead answers, the chat carries on as normal.
+ */
+export const sendFollowUp = mutation({
+  args: { conversationId: v.id("waConversations") },
+  returns: v.null(),
+  handler: async (ctx, { conversationId }) => {
+    const { user, conv } = await staffConversation(ctx, conversationId);
+    const settings = await settingsForOrg(ctx, conv.orgId);
+    if (!settings?.followUpTemplate) {
+      throw new ConvexError("Add your follow-up template in Admin > WhatsApp first");
+    }
+    if (windowOpen(conv.lastInboundAt, Date.now())) {
+      throw new ConvexError("The lead wrote in the last 24 hours, so just reply to them");
+    }
+    // One follow-up until they answer, so nobody gets chased twice.
+    const last = await ctx.db
+      .query("waMessages")
+      .withIndex("by_conversation", (q) => q.eq("conversationId", conv._id))
+      .order("desc")
+      .first();
+    if (last?.type === "template" && last.status !== "failed") {
+      throw new ConvexError("A follow-up is already waiting for their answer");
+    }
+    const lead = conv.leadId ? await ctx.db.get(conv.leadId) : null;
+    const leadName = lead?.fullName !== PLACEHOLDER_NAME ? lead?.fullName : undefined;
+    const name = firstName(conv.qualification?.name) ?? firstName(leadName) ?? firstName(conv.profileName);
+    const template = {
+      name: settings.followUpTemplate,
+      language: settings.followUpLanguage || "en",
+      params: [name ?? "there"],
+    };
+    await queueOutbound(ctx, conv._id, "staff", `Follow-up template "${template.name}"`, user._id, {
+      type: "template",
+      template,
+    });
+    return null;
+  },
+});
+
 /** Retry a message that failed to send. */
 export const retrySend = mutation({
   args: { messageId: v.id("waMessages") },
@@ -1064,7 +1175,8 @@ export const retrySend = mutation({
     const message = await ctx.db.get(messageId);
     if (!message || message.direction !== "out" || message.status !== "failed") return null;
     const { conv } = await staffConversation(ctx, message.conversationId);
-    if (!windowOpen(conv.lastInboundAt, Date.now())) {
+    // Templates are the one thing WhatsApp allows outside the window.
+    if (message.type !== "template" && !windowOpen(conv.lastInboundAt, Date.now())) {
       throw new ConvexError("It's been more than 24 hours since this lead last wrote, so WhatsApp won't allow this message.");
     }
     await ctx.db.patch(messageId, { status: "sending", error: undefined });

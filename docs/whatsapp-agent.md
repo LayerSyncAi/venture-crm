@@ -75,6 +75,31 @@ Don't change it afterwards, or saved secrets can no longer be read.
    WhatsApp. Answer a couple of questions, then say "can I view it on
    Thursday?". Tadiwa hands over and the agent gets the alert.
 
+## Buttons, lists and listing cards
+
+- When a question has a few clear answers (rent or buy, a budget band, when
+  they want to move), Tadiwa shows them as options the lead can tap: up to
+  three short ones as reply buttons, more as a list. The lead can still type
+  their own answer.
+- When the listing is in the CRM with photos, Tadiwa sends one listing card
+  early on or when the lead asks for photos: the first photo, the title and
+  a **View listing** button that opens the portal page. It never shows the
+  address or price.
+
+## Follow-up after 24 hours
+
+WhatsApp only allows a free reply within 24 hours of the lead's last
+message. After that the team can send an approved template from the lead's
+WhatsApp tab (**Send follow-up**), once until the lead answers.
+
+1. In WhatsApp Manager > Message templates, create a template (category
+   Utility or Marketing), for example named `lead_follow_up`, body: "Hi
+   {{1}}, are you still looking for a property? Reply here and we'll pick up
+   where we left off." Keep exactly one variable, `{{1}}`, which becomes the
+   lead's first name.
+2. Once Meta approves it, put its name and language code (for example `en`)
+   in Admin > WhatsApp > Follow-up message and save.
+
 ## Notes
 
 - Messages are matched to the agency by the phone number id Meta sends with
@@ -83,8 +108,8 @@ Don't change it afterwards, or saved secrets can no longer be read.
 - With "replies to new messages" switched off, messages still become leads
   and alert the agent, who replies from the lead's WhatsApp tab.
 - WhatsApp only allows free-form replies within 24 hours of the lead's last
-  message. After that the reply box explains why it's closed. Message
-  templates for later follow-ups are a next step.
+  message. After that the reply box explains why it's closed and offers
+  the follow-up template above.
 - While a person has the chat, Tadiwa stays quiet. If nobody from the team
   has replied for 12 hours and the lead writes again, Tadiwa sends one
   polite "your agent will be in touch" message.

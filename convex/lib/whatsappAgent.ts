@@ -277,6 +277,8 @@ export type PromptContext = {
   /** The listing's title as the lead saw it on the portal, when we hold it. */
   listingTitle?: string;
   listingAgentName?: string;
+  /** The listing has a photo Tadiwa can send as a card. */
+  canSendCard?: boolean;
   now: Date;
 };
 
@@ -301,6 +303,7 @@ How you talk (most important)
 - Warm and friendly, like a helpful local colleague texting.
   Good: "Hi Rudo, thanks for asking about the Avondale office! What will you use the space for?"
   Too long: a greeting, a summary of the listing, and a list of questions.
+- When your question has a few clear answers (rent or buy, residential or commercial, a budget band, when they want to move), call offer_choices with short options so they can tap one. They can still type their own answer.
 - Use the lead's first name once you know it. Reply in English.
 - If someone sincerely asks whether you are a bot, say you are ${c.company}'s virtual assistant and that a person from the team will take over when needed.
 - It is ${day} in Harare. Reply at any hour; never promise that someone will call outside working hours.
@@ -315,7 +318,7 @@ Your job
    Commercial rentals (offices, shops, warehouses, factories): what the space is for, size needed in square metres, monthly budget, when they want to move in, how long a lease, and the company name.
    Residential rentals: monthly budget, move-in date, bedrooms and must-haves, who will live there, preferred areas, and how long a lease.
    Anything else (buying, selling, developments): budget or price range, timing, what they need, preferred areas.
-3. Each time you learn something new, call save_lead_details with everything you know so far.
+${c.canSendCard ? "   Early on, or when they ask for photos, call send_listing_card once to show them the listing.\n" : ""}3. Each time you learn something new, call save_lead_details with everything you know so far.
 4. When they are a good fit and want a viewing or more detail, or as soon as any rule below applies, call hand_over, then tell them in one short sentence who will be in touch.
 5. If their budget or needs clearly don't fit this listing (for example a much lower budget, or a use the space can't take), say so kindly, ask what they really need, save it with good_fit false, and tell them an agent will look for something better. Never be rude.
 
@@ -377,4 +380,123 @@ export const AGENT_TOOLS = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "offer_choices",
+      description:
+        "Show tap-to-answer options under your reply. Use for a question with a few clear answers. Write the question as your reply as usual.",
+      parameters: {
+        type: "object",
+        properties: {
+          choices: {
+            type: "array",
+            items: { type: "string" },
+            description: "2 to 10 options, each under 20 characters, e.g. ['Rent', 'Buy'] or ['Under $500', '$500 - $1,000', 'Over $1,000']",
+          },
+        },
+        required: ["choices"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "send_listing_card",
+      description: "Send the lead a card with the listing's photo, title and a link to the listing. Once per chat.",
+      parameters: { type: "object", properties: {}, additionalProperties: false },
+    },
+  },
 ] as const;
+
+// ── Outbound message payloads ────────────────────────────────────────
+
+/** WhatsApp's limits: 3 reply buttons of 20 characters, list rows of 24. */
+export const MAX_BUTTONS = 3;
+export const MAX_LIST_ROWS = 10;
+const cut = (text: string, max: number) => (text.length > max ? text.slice(0, max - 1).trimEnd() + "…" : text);
+
+/** Clean up the options the model offered: trimmed, distinct, at most 10. */
+export function cleanChoices(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const text = cut(item.trim().replace(/\s+/g, " "), 24);
+    if (!text || seen.has(text.toLowerCase())) continue;
+    seen.add(text.toLowerCase());
+    out.push(text);
+  }
+  return out.length >= 2 ? out.slice(0, MAX_LIST_ROWS) : [];
+}
+
+export type OutboundMessage = {
+  type: string;
+  body: string;
+  choices?: string[];
+  mediaUrl?: string;
+  linkUrl?: string;
+  template?: { name: string; language: string; params: string[] };
+};
+
+/**
+ * The Cloud API message for something we send: plain text, reply buttons
+ * (up to 3 short options), a list (more or longer options), a listing card
+ * (photo, title and a "View listing" button), or an approved template.
+ */
+export function outboundPayload(m: OutboundMessage): Record<string, unknown> {
+  const body = m.body.slice(0, 1024);
+  if (m.type === "template" && m.template) {
+    return {
+      type: "template",
+      template: {
+        name: m.template.name,
+        language: { code: m.template.language },
+        ...(m.template.params.length
+          ? { components: [{ type: "body", parameters: m.template.params.map((text) => ({ type: "text", text })) }] }
+          : {}),
+      },
+    };
+  }
+  if (m.type === "card" && m.mediaUrl) {
+    if (m.linkUrl) {
+      return {
+        type: "interactive",
+        interactive: {
+          type: "cta_url",
+          header: { type: "image", image: { link: m.mediaUrl } },
+          body: { text: body },
+          action: { name: "cta_url", parameters: { display_text: "View listing", url: m.linkUrl } },
+        },
+      };
+    }
+    return { type: "image", image: { link: m.mediaUrl, caption: body } };
+  }
+  const choices = m.choices ?? [];
+  if (choices.length >= 2 && body) {
+    if (choices.length <= MAX_BUTTONS && choices.every((c) => c.length <= 20)) {
+      return {
+        type: "interactive",
+        interactive: {
+          type: "button",
+          body: { text: body },
+          action: { buttons: choices.map((title, i) => ({ type: "reply", reply: { id: `choice_${i}`, title } })) },
+        },
+      };
+    }
+    return {
+      type: "interactive",
+      interactive: {
+        type: "list",
+        body: { text: body },
+        action: {
+          button: "Choose",
+          sections: [{ title: "Options", rows: choices.map((title, i) => ({ id: `choice_${i}`, title: cut(title, 24) })) }],
+        },
+      },
+    };
+  }
+  return { type: "text", text: { preview_url: false, body: m.body.slice(0, 4096) } };
+}

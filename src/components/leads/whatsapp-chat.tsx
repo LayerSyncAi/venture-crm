@@ -20,6 +20,7 @@ export function WhatsAppChat({ leadId }: { leadId: Id<"leads"> }) {
   const handBack = useMutation(api.whatsappAgent.handBack);
   const sendReply = useMutation(api.whatsappAgent.sendStaffReply);
   const retrySend = useMutation(api.whatsappAgent.retrySend);
+  const sendFollowUp = useMutation(api.whatsappAgent.sendFollowUp);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -133,9 +134,27 @@ export function WhatsAppChat({ leadId }: { leadId: Id<"leads"> }) {
                   }`}
                 >
                   {who ? <p className="mb-0.5 text-[11px] font-medium text-text-muted">{who}</p> : null}
+                  {m.mediaUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={m.mediaUrl} alt="" className="mb-1.5 max-h-40 w-full rounded-lg object-cover" />
+                  ) : null}
                   <p className="whitespace-pre-wrap break-words">
                     {m.body || <span className="italic text-text-muted">Sent a {m.type === "audio" ? "voice note" : m.type}</span>}
                   </p>
+                  {m.linkUrl ? (
+                    <a href={m.linkUrl} target="_blank" rel="noreferrer" className="mt-1 inline-block text-xs text-primary-ink underline underline-offset-2">
+                      View listing
+                    </a>
+                  ) : null}
+                  {m.choices?.length ? (
+                    <div className="mt-1.5 flex flex-wrap gap-1">
+                      {m.choices.map((choice) => (
+                        <span key={choice} className="rounded-full border border-border bg-surface-raised px-2 py-0.5 text-xs text-text-muted">
+                          {choice}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
                   <p className="mt-1 text-right text-[11px] text-text-muted">
                     {new Date(m.createdAt).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
                     {mine && m.status ? ` · ${m.status === "sending" ? "sending…" : m.status}` : ""}
@@ -181,10 +200,23 @@ export function WhatsAppChat({ leadId }: { leadId: Id<"leads"> }) {
             </div>
           </>
         ) : (
-          <p className="text-sm text-text-muted">
-            It&apos;s been more than 24 hours since this lead last wrote, so WhatsApp won&apos;t allow a free reply. Call them,
-            or reply here once they message again.
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-text-muted">
+              It&apos;s been more than 24 hours since this lead last wrote, so WhatsApp won&apos;t allow a free reply.
+              {chat.followUpTemplate
+                ? " Send your follow-up message to restart the chat, or call them."
+                : " Call them, or ask an admin to add a follow-up template in Admin > WhatsApp."}
+            </p>
+            {chat.followUpTemplate ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => run(() => sendFollowUp({ conversationId: chat._id }), "Follow-up sent")}
+              >
+                Send follow-up
+              </Button>
+            ) : null}
+          </div>
         )}
       </Card>
     </div>
