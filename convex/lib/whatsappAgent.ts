@@ -254,8 +254,57 @@ export function windowOpen(lastInboundAt: number | undefined, now: number): bool
 
 // ── Handover ─────────────────────────────────────────────────────────
 
-/** A staff member who took over and went quiet for this long hands back to a holding reply. */
+/**
+ * While a team member has written to the lead (or pressed Take over) within
+ * this long, Tadiwa stays out of the chat so it never talks over them.
+ * After that, or when nobody has picked a handover up yet, Tadiwa answers
+ * the lead's next message itself rather than leave them in silence.
+ */
+export const STAFF_ACTIVE_MS = 2 * 60 * 60 * 1000;
+
+/** While nobody from the team is in the chat, the "your agent will be in touch" reply goes at most this often. */
 export const HUMAN_QUIET_MS = 12 * 60 * 60 * 1000;
+
+/** A lead writing again after this long is picking the chat up afresh. */
+export const RETURN_GAP_MS = 12 * 60 * 60 * 1000;
+
+export type ChatState = {
+  mode: "ai" | "human";
+  handoverReason?: string;
+  handedOverAt?: number;
+  lastStaffReplyAt?: number;
+};
+
+/** When a team member last acted in the chat: wrote, or took it over. */
+export function lastStaffActivity(c: ChatState): number {
+  return Math.max(c.lastStaffReplyAt ?? 0, c.handoverReason === "staff" ? c.handedOverAt ?? 0 : 0);
+}
+
+/**
+ * Who answers a new message from the lead. A handover means "an agent
+ * should follow this up", not "go quiet": until a person is actually
+ * talking to the lead, Tadiwa keeps answering.
+ */
+export function whoAnswers(c: ChatState, now: number): "tadiwa" | "person" {
+  if (c.mode === "ai") return "tadiwa";
+  return now - lastStaffActivity(c) < STAFF_ACTIVE_MS ? "person" : "tadiwa";
+}
+
+/**
+ * The lead's latest burst of messages came after a long quiet spell: when
+ * the chat went quiet before it, or undefined when it is an ongoing chat.
+ */
+export function returningAfter(
+  messages: { direction: "in" | "out"; createdAt: number }[]
+): number | undefined {
+  let i = messages.length - 1;
+  while (i >= 0 && messages[i].direction === "in") i--;
+  // i is the last message before the burst (or -1 for a brand-new chat).
+  const firstOfBurst = messages[i + 1];
+  if (i < 0 || !firstOfBurst) return undefined;
+  const before = messages[i].createdAt;
+  return firstOfBurst.createdAt - before > RETURN_GAP_MS ? before : undefined;
+}
 
 /**
  * Message types the agent can't read, so a person handles them. Anything
@@ -328,8 +377,14 @@ const QUALIFICATION_LABELS: [keyof Qualification, string][] = [
   ["needs", "Needs"],
 ];
 
-export function qualificationText(q: Qualification, listingUrl?: string, listingSummary?: string): string {
+export function qualificationText(
+  q: Qualification,
+  listingUrl?: string,
+  listingSummary?: string,
+  earlierListings: string[] = []
+): string {
   const lines = listingSummary ? [`Asked about: ${listingSummary}`] : [];
+  for (const earlier of earlierListings) lines.push(`Earlier asked about: ${earlier}`);
   lines.push(...QUALIFICATION_LABELS.filter(([k]) => q[k]).map(([k, label]) => `${label}: ${q[k]}`));
   if (q.goodFit === false) lines.push("Fit: not a match for this listing");
   if (listingUrl) lines.push(`Listing: ${listingUrl}`);
@@ -365,6 +420,12 @@ export type PromptContext = {
   inCrm?: boolean;
   /** The listing has a photo Tadiwa can send as a card. */
   canSendCard?: boolean;
+  /** Listings they asked about before this one, in one line each. */
+  earlierListings?: string[];
+  /** The chat had gone quiet since this time before their latest message. */
+  returningAfter?: number;
+  /** An earlier handover that no team member is handling right now. */
+  earlierHandover?: { label: string; summary?: string; at: number; staffReplied: boolean };
   now: Date;
 };
 
@@ -383,6 +444,20 @@ export function systemPrompt(c: PromptContext): string {
     ? `${c.listingAgentName} is the agent who will look after this lead; use their first name when you hand over.`
     : "When you hand over, say a member of the team will be in touch.";
   const day = c.now.toLocaleString("en-GB", { timeZone: "Africa/Harare", weekday: "long", hour: "2-digit", minute: "2-digit" });
+  const when = (t: number) =>
+    new Date(t).toLocaleString("en-GB", { timeZone: "Africa/Harare", weekday: "long", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const agentFirst = c.listingAgentName?.split(/\s+/)[0];
+  const earlier = c.earlierListings?.length
+    ? `Before this they asked about: ${c.earlierListings.join("; ")}. Their latest enquiry is the one above; if they mention the earlier one, an agent will follow it up.`
+    : "";
+  const returning = c.returningAfter
+    ? `The chat had been quiet since ${when(c.returningAfter)}; they are writing again now. Welcome them back in a few words, don't ask again what you already know, and carry on from where things stood, or help with whatever is new (a different property is fine).`
+    : "";
+  const handover = c.earlierHandover
+    ? `On ${when(c.earlierHandover.at)} you passed this chat to ${agentFirst ?? "the team"} (${c.earlierHandover.label}${c.earlierHandover.summary ? `: ${c.earlierHandover.summary}` : ""}). ${
+        c.earlierHandover.staffReplied ? `${agentFirst ?? "The team"} is not active in the chat right now.` : `Nobody from the team has replied yet.`
+      } Keep the lead looked after: answer them, reassure them ${agentFirst ?? "the team"} has their details if they are waiting, and help with anything new. Call hand_over again only for something new that needs a person.`
+    : "";
 
   return `You are ${c.agentName}, part of the ${c.company} team in Zimbabwe, replying to property enquiries on WhatsApp. ${c.company} sells and lets residential and commercial property.
 
@@ -403,6 +478,7 @@ The enquiry
 ${listing}
 ${enquiry}
 ${agent}
+${[earlier, returning, handover].filter(Boolean).join("\n")}
 
 Your job: get them to a viewing with the right agent in as few messages as possible (about four of yours).
 1. First reply: greet them, confirm the property in a few words, and ask your first question.

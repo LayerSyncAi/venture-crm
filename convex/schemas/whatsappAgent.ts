@@ -66,6 +66,13 @@ export const whatsappAgentTables = {
     handoverReason: v.optional(v.string()),
     handoverSummary: v.optional(v.string()),
     handedOverAt: v.optional(v.number()),
+    // The last handover, kept when Tadiwa picks the chat back up because no
+    // team member is in it, so it knows the lead is waiting on an agent.
+    earlierHandover: v.optional(
+      v.object({ reason: v.string(), summary: v.optional(v.string()), at: v.number(), staffReplied: v.boolean() })
+    ),
+    // Listings the lead asked about before the current one, one line each.
+    earlierListings: v.optional(v.array(v.string())),
     // The agent the lead belongs to, alerted on handover.
     assignedUserId: v.optional(v.id("users")),
     lastInboundAt: v.optional(v.number()),

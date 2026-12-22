@@ -13,6 +13,12 @@ import {
   outboundPayload,
   parseEnquiry,
   enquirySummary,
+  whoAnswers,
+  returningAfter,
+  STAFF_ACTIVE_MS,
+  RETURN_GAP_MS,
+  systemPrompt,
+  qualificationText,
 } from "../../convex/lib/whatsappAgent";
 
 describe("verifyMetaSignature", () => {
@@ -278,5 +284,75 @@ Link: https://www.property.co.zw/development-projects/terestrial-investments
 
   it("ignores ordinary messages", () => {
     expect(parseEnquiry("Hi, do you have offices in Avondale?")).toBeNull();
+  });
+});
+
+describe("who answers over the life of a chat", () => {
+  const now = Date.UTC(2026, 11, 22, 20, 0);
+  const min = 60_000;
+
+  it("Tadiwa answers while the chat is its own", () => {
+    expect(whoAnswers({ mode: "ai" }, now)).toBe("tadiwa");
+  });
+
+  it("Tadiwa answers after a handover nobody has picked up, so a 'hi' isn't left in silence", () => {
+    expect(whoAnswers({ mode: "human", handoverReason: "viewing", handedOverAt: now - 15 * min }, now)).toBe("tadiwa");
+  });
+
+  it("stays out while a team member is talking to the lead", () => {
+    expect(
+      whoAnswers({ mode: "human", handoverReason: "viewing", handedOverAt: now - 60 * min, lastStaffReplyAt: now - 10 * min }, now)
+    ).toBe("person");
+  });
+
+  it("stays out right after a team member presses Take over", () => {
+    expect(whoAnswers({ mode: "human", handoverReason: "staff", handedOverAt: now - 5 * min }, now)).toBe("person");
+  });
+
+  it("comes back once the team member has been quiet for a while", () => {
+    expect(
+      whoAnswers({ mode: "human", handoverReason: "staff", handedOverAt: now - STAFF_ACTIVE_MS - min, lastStaffReplyAt: now - STAFF_ACTIVE_MS - min }, now)
+    ).toBe("tadiwa");
+  });
+
+  it("knows when a lead comes back after a quiet spell", () => {
+    const t = now - RETURN_GAP_MS - 60 * min;
+    expect(
+      returningAfter([
+        { direction: "in", createdAt: t - min },
+        { direction: "out", createdAt: t },
+        { direction: "in", createdAt: now - min },
+        { direction: "in", createdAt: now },
+      ])
+    ).toBe(t);
+    expect(
+      returningAfter([
+        { direction: "out", createdAt: now - 30 * min },
+        { direction: "in", createdAt: now },
+      ])
+    ).toBeUndefined();
+    expect(returningAfter([{ direction: "in", createdAt: now }])).toBeUndefined();
+  });
+
+  it("tells the model about the return, the earlier handover and earlier listings", () => {
+    const prompt = systemPrompt({
+      agentName: "Tadiwa",
+      company: "Venture Management",
+      listingAgentName: "Kuda Moyo",
+      earlierListings: ["Rainham Park Stands for sale at $25,000"],
+      returningAfter: now - 3 * 24 * 60 * min,
+      earlierHandover: { label: "Wants a viewing", summary: "Saturday morning", at: now - 3 * 24 * 60 * min, staffReplied: false },
+      now: new Date(now),
+    });
+    expect(prompt).toContain("they are writing again now");
+    expect(prompt).toContain("you passed this chat to Kuda");
+    expect(prompt).toContain("Nobody from the team has replied yet");
+    expect(prompt).toContain("Before this they asked about: Rainham Park");
+  });
+
+  it("keeps earlier listings in the lead's notes", () => {
+    expect(qualificationText({}, undefined, "Townhouse in Alexandra Park", ["Rainham Park Stands"])).toBe(
+      "Asked about: Townhouse in Alexandra Park\nEarlier asked about: Rainham Park Stands"
+    );
   });
 });

@@ -93,6 +93,28 @@ messages:
 
 It doesn't ask for a budget when the listing shows a price.
 
+## Handovers, returning leads and new enquiries
+
+A handover means "an agent should follow this up", not "stop answering".
+
+- **A team member is in the chat** (wrote to the lead, or pressed Take over,
+  in the last 2 hours): Tadiwa stays quiet and the agent is notified of each
+  message.
+- **Nobody from the team is in the chat** (the handover hasn't been picked up
+  yet, or the agent has been quiet for 2 hours): Tadiwa answers the lead's
+  next message itself. It knows the chat was passed to the agent and why, so
+  it reassures a lead who is waiting and helps with anything new. The agent
+  gets a notification that Tadiwa picked it up, and anything the agent writes
+  takes the chat over again.
+- **Coming back after 12 hours or more**: Tadiwa welcomes them back without
+  asking again what it already knows, and the per-chat reply limit starts
+  again.
+- **A different listing** (a new portal enquiry or link): it becomes the
+  listing Tadiwa talks about; the earlier one stays on the lead's notes as
+  "Earlier asked about".
+- If the model comes back with an empty answer, Tadiwa asks once more before
+  handing over.
+
 ## Buttons, lists and listing cards
 
 - When a question has a few clear answers (rent or buy, a budget band, when
