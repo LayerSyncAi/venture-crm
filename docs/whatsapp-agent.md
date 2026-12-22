@@ -75,6 +75,24 @@ Don't change it afterwards, or saved secrets can no longer be read.
    WhatsApp. Answer a couple of questions, then say "can I view it on
    Thursday?". Tadiwa hands over and the agent gets the alert.
 
+## Portal enquiry messages
+
+Both portals send a ready-made message when someone taps WhatsApp on a
+listing (with the price, location, type, references and link). Tadiwa reads
+it, so the lead is never asked what it already says: it records the listing
+and whether it's a rental or a sale on the lead, matches the CRM listing by
+its Propertybook reference, and introduces itself as the agency (the lead
+may think they are writing to the portal). It then asks only what the agent
+needs, one question at a time, and offers a viewing within about four
+messages:
+
+- residential rental: move-in date, who will live there, viewing times;
+- commercial rental: use, when they need it, viewing times;
+- sale, stand or development: cash or finance, when they plan to buy,
+  viewing or site visit times.
+
+It doesn't ask for a budget when the listing shows a price.
+
 ## Buttons, lists and listing cards
 
 - When a question has a few clear answers (rent or buy, a budget band, when

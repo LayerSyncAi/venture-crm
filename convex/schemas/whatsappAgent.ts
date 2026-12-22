@@ -56,6 +56,10 @@ export const whatsappAgentTables = {
     // property when it was imported from Property Book.
     listingUrl: v.optional(v.string()),
     listingRef: v.optional(v.string()),
+    // What the portal's ready-made enquiry message said, in one line, and
+    // whether it is a rental or a sale.
+    listingSummary: v.optional(v.string()),
+    listingInterest: v.optional(v.union(v.literal("rent"), v.literal("buy"))),
     propertyId: v.optional(v.id("properties")),
     // Who is replying: Tadiwa, or a person who took over.
     mode: v.union(v.literal("ai"), v.literal("human")),

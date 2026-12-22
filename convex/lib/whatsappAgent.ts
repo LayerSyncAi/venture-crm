@@ -159,6 +159,87 @@ export function findListingLink(text: string): ListingLink | null {
   return { portal, url, ref, interestType };
 }
 
+/**
+ * What the portal's ready-made enquiry message says. Both portals send one
+ * when someone taps "WhatsApp" on a listing, e.g.
+ *   Hi, I'm interested in the project: Listing reference: Rainham Park Stands
+ *   System reference: AGOIT5P2RD Price: $25,000 Link: https://www.property.co.zw/...
+ *   Hi Propertybook I would like ... Location: Alexandra Park, Harare
+ *   Price: $1,050/pm Type: Townhouse/Cluster to Rent Property ID: A14ICN9AKD
+ *   Reference: FBCB0008 Link: https://www.propertybook.co.zw/...
+ */
+export type Enquiry = {
+  portal: ListingLink["portal"];
+  url?: string;
+  /** Every reference the message gives, for matching our listings. */
+  refs: string[];
+  title?: string;
+  location?: string;
+  price?: string;
+  propertyType?: string;
+  interestType?: "rent" | "buy";
+  development?: boolean;
+};
+
+const ENQUIRY_LABELS = /(listing reference|system reference|property id|reference|price|location|type|link)\s*:/gi;
+
+export function parseEnquiry(text: string): Enquiry | null {
+  const link = findListingLink(text);
+  // Their disclaimer about editing the message is noise.
+  const body = text.replace(/\*?\s*please note[\s\S]*$/i, "");
+  const fields: Record<string, string> = {};
+  const marks = [...body.matchAll(ENQUIRY_LABELS)];
+  marks.forEach((m, i) => {
+    const end = i + 1 < marks.length ? marks[i + 1].index : body.length;
+    const value = body.slice(m.index + m[0].length, end).trim().replace(/[\s,.;]+$/, "");
+    const key = m[1].toLowerCase();
+    if (value && !fields[key]) fields[key] = value;
+  });
+  const portal: ListingLink["portal"] | undefined =
+    link?.portal ?? (/propertybook/i.test(text) ? "propertybook" : /property\.co\.zw/i.test(text) ? "property_co_zw" : undefined);
+  const refs = [fields["reference"], fields["property id"], fields["system reference"], link?.ref]
+    .filter((r): r is string => !!r && /^[a-z0-9-]{4,20}$/i.test(r))
+    .map((r) => r.toUpperCase());
+  if (!portal || (!link && refs.length === 0 && !fields["listing reference"])) return null;
+
+  const development = /development-projects|\binterested in the project\b/i.test(text);
+  const typeText = `${fields["type"] ?? ""} ${fields["price"] ?? ""}`.toLowerCase();
+  const interestType =
+    /\bto rent\b|\bfor rent\b|\bto let\b|\/\s*pm\b|per month|\/\s*month/.test(typeText)
+      ? "rent"
+      : /for sale|to buy/.test(typeText) || development
+        ? "buy"
+        : link?.interestType;
+  const title = fields["listing reference"] && !/^[A-Z0-9]{6,}$/.test(fields["listing reference"]) ? fields["listing reference"] : undefined;
+  return {
+    portal,
+    url: link?.url,
+    refs: [...new Set(refs)],
+    title,
+    location: fields["location"],
+    price: fields["price"],
+    propertyType: fields["type"]?.replace(/\s+(to rent|for sale|to let)$/i, ""),
+    interestType,
+    development,
+  };
+}
+
+/** One line for the agent and the prompt: what the lead asked about. */
+export function enquirySummary(e: Enquiry): string {
+  const what = [e.title, e.propertyType, e.development && !/stand|project|development/i.test(e.title ?? "") ? "development" : undefined]
+    .filter(Boolean)
+    .join(", ");
+  return [
+    what || "a listing",
+    e.location ? `in ${e.location}` : undefined,
+    e.interestType === "rent" ? "to rent" : e.interestType === "buy" ? "for sale" : undefined,
+    e.price ? `at ${e.price}` : undefined,
+    e.refs.length ? `(ref ${e.refs.join(", ")})` : undefined,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
 // ── The 24-hour window ───────────────────────────────────────────────
 
 export const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -247,8 +328,9 @@ const QUALIFICATION_LABELS: [keyof Qualification, string][] = [
   ["needs", "Needs"],
 ];
 
-export function qualificationText(q: Qualification, listingUrl?: string): string {
-  const lines = QUALIFICATION_LABELS.filter(([k]) => q[k]).map(([k, label]) => `${label}: ${q[k]}`);
+export function qualificationText(q: Qualification, listingUrl?: string, listingSummary?: string): string {
+  const lines = listingSummary ? [`Asked about: ${listingSummary}`] : [];
+  lines.push(...QUALIFICATION_LABELS.filter(([k]) => q[k]).map(([k, label]) => `${label}: ${q[k]}`));
   if (q.goodFit === false) lines.push("Fit: not a match for this listing");
   if (listingUrl) lines.push(`Listing: ${listingUrl}`);
   return lines.join("\n");
@@ -277,6 +359,10 @@ export type PromptContext = {
   /** The listing's title as the lead saw it on the portal, when we hold it. */
   listingTitle?: string;
   listingAgentName?: string;
+  /** What the portal's enquiry message said, in one line. */
+  enquiry?: string;
+  /** The listing is in our CRM (so it is ours to show). */
+  inCrm?: boolean;
   /** The listing has a photo Tadiwa can send as a card. */
   canSendCard?: boolean;
   now: Date;
@@ -288,6 +374,11 @@ export function systemPrompt(c: PromptContext): string {
         c.listingTitle ? ` ("${c.listingTitle}")` : ""
       }.${c.listing.interestType ? ` It is ${c.listing.interestType === "rent" ? "to rent" : "for sale"}.` : ""}`
     : "We don't know which listing the lead saw yet. Ask which property caught their eye (a link or the listing reference is perfect).";
+  const enquiry = c.enquiry
+    ? `They tapped WhatsApp on the portal, which sent a ready-made message. So you already know they want: ${c.enquiry}. Never ask which property, whether they want to rent or buy, or anything else that message says. You may repeat its price and suburb, but never negotiate. They may think they are writing to the portal (e.g. "Hi Propertybook"): in your first reply say you're ${c.agentName} from ${c.company}, who market this listing.${
+        c.inCrm ? "" : " If they ask about details the message doesn't give, say the agent will confirm."
+      }`
+    : "";
   const agent = c.listingAgentName
     ? `${c.listingAgentName} is the agent who will look after this lead; use their first name when you hand over.`
     : "When you hand over, say a member of the team will be in touch.";
@@ -310,11 +401,18 @@ How you talk (most important)
 
 The enquiry
 ${listing}
+${enquiry}
 ${agent}
 
-Your job
-1. Greet them and pick up from the property they asked about.
-2. Find out who they are and what they need, then qualify them, one question at a time, most important first. You don't need every answer before handing over.
+Your job: get them to a viewing with the right agent in as few messages as possible (about four of yours).
+1. First reply: greet them, confirm the property in a few words, and ask your first question.
+2. Ask only what the agent needs, one question at a time, then offer a viewing:
+   Residential rental: when they want to move in, then who will live there, then which days and times suit for a viewing.
+   Commercial rental: what the space is for, then when they need it, then viewing times.
+   Sale, stand or development: cash or payment plan / bank finance, then when they plan to buy, then times for a viewing or site visit.
+   Don't ask their budget when the listing shows a price; ask only if they say it's too high or there's no price.
+   If they also ask about other properties, save that with save_lead_details (needs) and carry on.
+   Without a known listing, find out what they need instead:
    Commercial rentals (offices, shops, warehouses, factories): what the space is for, size needed in square metres, monthly budget, when they want to move in, how long a lease, and the company name.
    Residential rentals: monthly budget, move-in date, bedrooms and must-haves, who will live there, preferred areas, and how long a lease.
    Anything else (buying, selling, developments): budget or price range, timing, what they need, preferred areas.
@@ -323,7 +421,7 @@ ${c.canSendCard ? "   Early on, or when they ask for photos, call send_listing_c
 5. If their budget or needs clearly don't fit this listing (for example a much lower budget, or a use the space can't take), say so kindly, ask what they really need, save it with good_fit false, and tell them an agent will look for something better. Never be rude.
 
 Rules you must never break
-- You have no property details beyond the listing link and title. Never invent features, sizes, prices, availability or terms. If asked, say the agent will confirm and carry on qualifying.
+- You have no property details beyond the listing link, its title and what their enquiry message says. Never invent features, sizes, prices, availability or terms. If asked, say the agent will confirm and carry on qualifying.
 - Never give or guess an exact address, street, stand number or map pin. You may repeat the suburb shown in the listing title.
 - Never agree a price, discount, deposit, lease term or any deal. Any negotiation goes to hand_over with reason "negotiation".
 - Don't book viewing times yourself. Collect the days and times that suit them, then hand_over with reason "viewing"; the agent confirms the time.
