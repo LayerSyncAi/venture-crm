@@ -356,3 +356,16 @@ describe("who answers over the life of a chat", () => {
     );
   });
 });
+
+describe("a plain hi from a new number", () => {
+  const prompt = systemPrompt({ agentName: "Tadiwa", company: "Venture Management", now: new Date() });
+  it("opens with three tap options that fit WhatsApp's reply buttons, and accepts typed answers", () => {
+    expect(prompt).toContain('"I saw a listing", "Looking to rent", "Looking to buy"');
+    expect(prompt).toContain("They may type something else instead");
+    for (const option of ["I saw a listing", "Looking to rent", "Looking to buy"]) expect(option.length).toBeLessThanOrEqual(20);
+  });
+  it("asks a browser three things, then hands to an agent", () => {
+    expect(prompt).toContain("keep it to three questions");
+    expect(prompt).toContain('reason "find_listings"');
+  });
+});

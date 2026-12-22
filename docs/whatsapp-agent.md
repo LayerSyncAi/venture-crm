@@ -112,6 +112,11 @@ A handover means "an agent should follow this up", not "stop answering".
 - **A different listing** (a new portal enquiry or link): it becomes the
   listing Tadiwa talks about; the earlier one stays on the lead's notes as
   "Earlier asked about".
+- **A plain "hi" from a new number**: Tadiwa introduces itself and offers
+  three buttons, "I saw a listing", "Looking to rent" and "Looking to buy"
+  (typed answers work too). Someone browsing is asked three things (areas,
+  budget, and move-in date or cash/finance), then handed to an agent with
+  the reason "Browsing: send them options".
 - If the model comes back with an empty answer, Tadiwa asks once more before
   handing over.
 

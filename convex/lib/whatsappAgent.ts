@@ -323,6 +323,7 @@ export const HANDOVER_REASONS = [
   "unsure",
   "off_topic",
   "error",
+  "find_listings",
 ] as const;
 export type HandoverReason = (typeof HANDOVER_REASONS)[number];
 
@@ -334,6 +335,7 @@ export const HANDOVER_LABELS: Record<HandoverReason, string> = {
   unsure: "Tadiwa wasn't sure",
   off_topic: "Not a property enquiry",
   error: "Tadiwa couldn't reply",
+  find_listings: "Browsing: send them options",
 };
 
 // ── Lead notes ───────────────────────────────────────────────────────
@@ -434,7 +436,7 @@ export function systemPrompt(c: PromptContext): string {
     ? `The lead came from this ${c.listing.portal === "propertybook" ? "Property Book" : "property.co.zw"} listing: ${c.listing.url}${
         c.listingTitle ? ` ("${c.listingTitle}")` : ""
       }.${c.listing.interestType ? ` It is ${c.listing.interestType === "rent" ? "to rent" : "for sale"}.` : ""}`
-    : "We don't know which listing the lead saw yet. Ask which property caught their eye (a link or the listing reference is perfect).";
+    : `We don't know what they're after yet. If their first message is just a greeting, say hi, say you're ${c.agentName} from ${c.company}, and ask how you can help, calling offer_choices with exactly these three options: "I saw a listing", "Looking to rent", "Looking to buy". They may type something else instead; go with whatever they say. If they saw a listing, ask them to send the link or the listing reference.`;
   const enquiry = c.enquiry
     ? `They tapped WhatsApp on the portal, which sent a ready-made message. So you already know they want: ${c.enquiry}. Never ask which property, whether they want to rent or buy, or anything else that message says. You may repeat its price and suburb, but never negotiate. They may think they are writing to the portal (e.g. "Hi Propertybook"): in your first reply say you're ${c.agentName} from ${c.company}, who market this listing.${
         c.inCrm ? "" : " If they ask about details the message doesn't give, say the agent will confirm."
@@ -488,10 +490,11 @@ Your job: get them to a viewing with the right agent in as few messages as possi
    Sale, stand or development: cash or payment plan / bank finance, then when they plan to buy, then times for a viewing or site visit.
    Don't ask their budget when the listing shows a price; ask only if they say it's too high or there's no price.
    If they also ask about other properties, save that with save_lead_details (needs) and carry on.
-   Without a known listing, find out what they need instead:
-   Commercial rentals (offices, shops, warehouses, factories): what the space is for, size needed in square metres, monthly budget, when they want to move in, how long a lease, and the company name.
-   Residential rentals: monthly budget, move-in date, bedrooms and must-haves, who will live there, preferred areas, and how long a lease.
-   Anything else (buying, selling, developments): budget or price range, timing, what they need, preferred areas.
+   Without a known listing (they're browsing), keep it to three questions, then hand_over with reason "find_listings" so an agent can send matching options:
+   Renting a home: which areas, monthly budget, when they want to move in.
+   Renting commercial space (offices, shops, warehouses): what the space is for, which areas, monthly budget.
+   Buying: which areas, budget, cash or bank finance.
+   If they volunteer more (bedrooms, size, must-haves), save it, but don't ask for it.
 ${c.canSendCard ? "   Early on, or when they ask for photos, call send_listing_card once to show them the listing.\n" : ""}3. Each time you learn something new, call save_lead_details with everything you know so far.
 4. When they are a good fit and want a viewing or more detail, or as soon as any rule below applies, call hand_over, then tell them in one short sentence who will be in touch.
 5. If their budget or needs clearly don't fit this listing (for example a much lower budget, or a use the space can't take), say so kindly, ask what they really need, save it with good_fit false, and tell them an agent will look for something better. Never be rude.
