@@ -48,6 +48,12 @@ import {
   parseEnquiry,
   HANDOVER_REASONS,
   HUMAN_QUIET_MS,
+  RETURN_GAP_MS,
+  STAFF_ACTIVE_MS,
+  lastStaffActivity,
+  returningAfter,
+  whoAnswers,
+  firstNameFrom,
   findListingLink,
   mergeNotes,
   needsPersonForType,
@@ -65,7 +71,11 @@ import {
 
 const HISTORY_MESSAGES = 30;
 const MAX_AI_REPLIES = 40;
-const MAX_TOOL_ROUNDS = 4;
+// How long an earlier handover stays in what Tadiwa is told.
+const EARLIER_HANDOVER_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_TOOL_ROUNDS = 5;
+const EMPTY_REPLY_NUDGE =
+  "Your last answer was empty. Write your reply to the lead now: one or two short sentences.";
 // Wait this long before replying, so a lead who sends three quick messages
 // gets one answer to all of them.
 const REPLY_DELAY_MS = 2500;
@@ -194,7 +204,7 @@ async function ensureLead(ctx: MutationCtx, conv: Doc<"waConversations">): Promi
     preferredAreas: [],
     notes: mergeNotes(
       "",
-      qualificationText({}, conv.listingUrl, conv.listingSummary) || "New WhatsApp enquiry"
+      qualificationText({}, conv.listingUrl, conv.listingSummary, conv.earlierListings) || "New WhatsApp enquiry"
     ),
     stageId: stage._id,
     ownerUserId: owner,
@@ -300,14 +310,26 @@ export const receiveMessage = internalMutation({
         createdAt: now,
       });
       conv = (await ctx.db.get(id))!;
-    } else if (!conv.listingUrl && !conv.listingSummary) {
-      // They may share the link after the first message.
+    } else if (args.text) {
+      // They may share the link after the first message, or come back later
+      // about a different listing: the newest one is what they want now.
       const { listing, propertyId, assignedUserId } = await listingFrom(ctx, org._id, args.text);
-      if (listing) {
+      const same = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
+      const isNew =
+        listing &&
+        !same(listing.listingUrl, conv.listingUrl) &&
+        !same(listing.listingRef, conv.listingRef) &&
+        !(listing.listingSummary && listing.listingSummary === conv.listingSummary);
+      if (listing && isNew) {
+        const hadListing = conv.listingSummary ?? conv.listingRef ?? conv.listingUrl;
         await ctx.db.patch(conv._id, {
-          ...listing,
+          listingUrl: listing.listingUrl,
+          listingRef: listing.listingRef,
+          listingSummary: listing.listingSummary,
+          listingInterest: listing.listingInterest,
           propertyId,
           assignedUserId: conv.assignedUserId ?? assignedUserId,
+          earlierListings: hadListing ? [hadListing, ...(conv.earlierListings ?? [])].slice(0, 5) : conv.earlierListings,
         });
         const by = conv.assignedUserId ?? assignedUserId ?? (await defaultAgentId(ctx, org._id));
         if (conv.leadId && propertyId && by) {
@@ -338,6 +360,7 @@ export const receiveMessage = internalMutation({
     const lead = await ensureLead(ctx, conv);
     // Meta can redeliver late, so the window runs from when the lead wrote.
     const sentAt = Math.min(args.timestamp, now);
+    const previousInboundAt = conv.lastInboundAt;
     const lastInboundAt = Math.max(conv.lastInboundAt ?? 0, sentAt);
     await ctx.db.patch(conv._id, {
       leadId: lead?._id ?? conv.leadId,
@@ -357,11 +380,53 @@ export const receiveMessage = internalMutation({
     // Too old to answer freely (a very late redelivery).
     if (!windowOpen(sentAt, now)) return null;
 
-    // A person has the chat, or the agency switched Tadiwa off: the agent
-    // is told about the message and replies themselves.
-    if (conv.mode === "human" || !settings?.enabled) {
-      await whileWithPerson(ctx, conv, args.text || `(${args.type})`);
+    // Back after a long quiet spell: a fresh start, so the per-chat reply
+    // limit doesn't hand a returning lead straight to a person.
+    if (previousInboundAt && sentAt - previousInboundAt > RETURN_GAP_MS && conv.aiReplies > 0) {
+      await ctx.db.patch(conv._id, { aiReplies: 0 });
+      conv = (await ctx.db.get(conv._id))!;
+    }
+
+    const preview = args.text || `(${args.type})`;
+    // The agency switched Tadiwa off: the agent replies themselves.
+    if (!settings?.enabled) {
+      await whileWithPerson(ctx, conv, preview);
       return null;
+    }
+
+    if (conv.mode === "human") {
+      // A team member is talking to the lead: Tadiwa stays out of it.
+      if (whoAnswers(conv, now) === "person" || conv.aiReplies >= MAX_AI_REPLIES) {
+        await whileWithPerson(ctx, conv, preview);
+        return null;
+      }
+      // Handed over, but nobody from the team is in the chat (no reply yet,
+      // or none for a while). Rather than leave the lead in silence, Tadiwa
+      // answers, knowing an agent is meant to follow up. The agent is still
+      // told, and anything they write takes the chat over again.
+      await ctx.db.patch(conv._id, {
+        mode: "ai",
+        earlierHandover: {
+          reason: conv.handoverReason ?? "unsure",
+          summary: conv.handoverSummary,
+          at: conv.handedOverAt ?? now,
+          staffReplied: !!conv.lastStaffReplyAt && conv.lastStaffReplyAt >= (conv.handedOverAt ?? 0),
+        },
+        handoverReason: undefined,
+        handoverSummary: undefined,
+        handedOverAt: undefined,
+      });
+      if (conv.assignedUserId) {
+        await notifyUsers(ctx, [conv.assignedUserId], {
+          orgId: conv.orgId,
+          module: "crm",
+          kind: "whatsapp_message",
+          title: `WhatsApp from ${conv.profileName || "a lead"}: ${agentNameOf(settings)} is answering`,
+          body: `${preview.slice(0, 160)} (nobody from the team was in the chat, so ${agentNameOf(settings)} picked it up; reply any time to take over)`,
+          href: conv.leadId ? `/app/leads/${conv.leadId}?tab=whatsapp` : undefined,
+        });
+      }
+      conv = (await ctx.db.get(conv._id))!;
     }
 
     if (needsPersonForType(args.type) && !args.text) {
@@ -410,8 +475,9 @@ async function whileWithPerson(ctx: MutationCtx, conv: Doc<"waConversations">, t
     });
   }
   const now = Date.now();
-  const lastHuman = Math.max(conv.handedOverAt ?? 0, conv.lastStaffReplyAt ?? 0, conv.lastHoldingReplyAt ?? 0);
-  if (now - lastHuman > HUMAN_QUIET_MS) {
+  // Only when nobody from the team is in the chat, and not on every message.
+  const staffActive = now - lastStaffActivity(conv) < STAFF_ACTIVE_MS;
+  if (!staffActive && now - (conv.lastHoldingReplyAt ?? 0) > HUMAN_QUIET_MS) {
     const agent = firstName(userName(conv.assignedUserId ? await ctx.db.get(conv.assignedUserId) : null));
     await ctx.db.patch(conv._id, { lastHoldingReplyAt: now });
     await queueOutbound(
@@ -666,6 +732,19 @@ export const replyContext = internalQuery({
       company: org?.name ?? "our agency",
       listingUrl: conv.listingUrl,
       listingSummary: conv.listingSummary,
+      leadName: firstNameFrom(conv.qualification?.name) ?? firstNameFrom(conv.profileName),
+      earlierListings: conv.earlierListings,
+      returningAfter: returningAfter(recent),
+      // Only a recent one matters to what Tadiwa says now.
+      earlierHandover:
+        conv.earlierHandover && Date.now() - conv.earlierHandover.at < EARLIER_HANDOVER_MS
+          ? {
+              label: HANDOVER_LABELS[conv.earlierHandover.reason as HandoverReason] ?? "Passed to the team",
+              summary: conv.earlierHandover.summary,
+              at: conv.earlierHandover.at,
+              staffReplied: conv.earlierHandover.staffReplied,
+            }
+          : undefined,
       inCrm: !!property,
       // Only the title: it is what the lead saw on the portal. The address
       // and private property details never reach the model.
@@ -764,6 +843,10 @@ export const reply = internalAction({
           listingAgentName: c.listingAgentName,
           enquiry: c.listingSummary,
           inCrm: c.inCrm,
+          leadName: c.leadName,
+          earlierListings: c.earlierListings,
+          returningAfter: c.returningAfter,
+          earlierHandover: c.earlierHandover,
           canSendCard: !!c.card,
           now: new Date(),
         }),
@@ -781,12 +864,20 @@ export const reply = internalAction({
     let handedOver = false;
     let choices: string[] = [];
     let cardSent = false;
+    let nudged = false;
     const tools = AGENT_TOOLS.filter((t) => c.card || t.function.name !== "send_listing_card");
     try {
       for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
         const out = await callModel(messages, llmKey, settings.model, settings.llmBaseUrl, tools);
         if (out.toolCalls.length === 0) {
           text = out.content;
+          // Models sometimes come back empty. Ask once more before a person
+          // has to take the chat.
+          if (!(text ?? "").trim() && !(textWithTools ?? "").trim() && !nudged) {
+            nudged = true;
+            messages.push({ role: "system", content: EMPTY_REPLY_NUDGE });
+            continue;
+          }
           break;
         }
         if (out.content?.trim()) textWithTools = out.content;
@@ -976,7 +1067,7 @@ export const saveLeadDetails = internalMutation({
         lead.preferredAreas.length === 0 && merged.areas
           ? merged.areas.split(/,|\band\b/).map((a) => a.trim()).filter(Boolean).slice(0, 10)
           : lead.preferredAreas,
-      notes: mergeNotes(lead.notes, qualificationText(merged, conv.listingUrl, conv.listingSummary)),
+      notes: mergeNotes(lead.notes, qualificationText(merged, conv.listingUrl, conv.listingSummary, conv.earlierListings)),
       updatedAt: now,
     });
     // Correct the contact's placeholder name (their WhatsApp profile name)
@@ -1003,7 +1094,8 @@ export const handOver = internalMutation({
       v.literal("media"),
       v.literal("unsure"),
       v.literal("off_topic"),
-      v.literal("error")
+      v.literal("error"),
+      v.literal("find_listings")
     ),
     summary: v.string(),
   },
@@ -1116,6 +1208,7 @@ export const handBack = mutation({
       handoverReason: undefined,
       handoverSummary: undefined,
       handedOverAt: undefined,
+      earlierHandover: undefined,
     });
     return null;
   },

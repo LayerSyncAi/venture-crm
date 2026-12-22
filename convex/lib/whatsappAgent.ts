@@ -254,8 +254,57 @@ export function windowOpen(lastInboundAt: number | undefined, now: number): bool
 
 // ── Handover ─────────────────────────────────────────────────────────
 
-/** A staff member who took over and went quiet for this long hands back to a holding reply. */
+/**
+ * While a team member has written to the lead (or pressed Take over) within
+ * this long, Tadiwa stays out of the chat so it never talks over them.
+ * After that, or when nobody has picked a handover up yet, Tadiwa answers
+ * the lead's next message itself rather than leave them in silence.
+ */
+export const STAFF_ACTIVE_MS = 2 * 60 * 60 * 1000;
+
+/** While nobody from the team is in the chat, the "your agent will be in touch" reply goes at most this often. */
 export const HUMAN_QUIET_MS = 12 * 60 * 60 * 1000;
+
+/** A lead writing again after this long is picking the chat up afresh. */
+export const RETURN_GAP_MS = 12 * 60 * 60 * 1000;
+
+export type ChatState = {
+  mode: "ai" | "human";
+  handoverReason?: string;
+  handedOverAt?: number;
+  lastStaffReplyAt?: number;
+};
+
+/** When a team member last acted in the chat: wrote, or took it over. */
+export function lastStaffActivity(c: ChatState): number {
+  return Math.max(c.lastStaffReplyAt ?? 0, c.handoverReason === "staff" ? c.handedOverAt ?? 0 : 0);
+}
+
+/**
+ * Who answers a new message from the lead. A handover means "an agent
+ * should follow this up", not "go quiet": until a person is actually
+ * talking to the lead, Tadiwa keeps answering.
+ */
+export function whoAnswers(c: ChatState, now: number): "tadiwa" | "person" {
+  if (c.mode === "ai") return "tadiwa";
+  return now - lastStaffActivity(c) < STAFF_ACTIVE_MS ? "person" : "tadiwa";
+}
+
+/**
+ * The lead's latest burst of messages came after a long quiet spell: when
+ * the chat went quiet before it, or undefined when it is an ongoing chat.
+ */
+export function returningAfter(
+  messages: { direction: "in" | "out"; createdAt: number }[]
+): number | undefined {
+  let i = messages.length - 1;
+  while (i >= 0 && messages[i].direction === "in") i--;
+  // i is the last message before the burst (or -1 for a brand-new chat).
+  const firstOfBurst = messages[i + 1];
+  if (i < 0 || !firstOfBurst) return undefined;
+  const before = messages[i].createdAt;
+  return firstOfBurst.createdAt - before > RETURN_GAP_MS ? before : undefined;
+}
 
 /**
  * Message types the agent can't read, so a person handles them. Anything
@@ -274,6 +323,7 @@ export const HANDOVER_REASONS = [
   "unsure",
   "off_topic",
   "error",
+  "find_listings",
 ] as const;
 export type HandoverReason = (typeof HANDOVER_REASONS)[number];
 
@@ -285,6 +335,7 @@ export const HANDOVER_LABELS: Record<HandoverReason, string> = {
   unsure: "Tadiwa wasn't sure",
   off_topic: "Not a property enquiry",
   error: "Tadiwa couldn't reply",
+  find_listings: "Browsing: send them options",
 };
 
 // ── Lead notes ───────────────────────────────────────────────────────
@@ -328,8 +379,14 @@ const QUALIFICATION_LABELS: [keyof Qualification, string][] = [
   ["needs", "Needs"],
 ];
 
-export function qualificationText(q: Qualification, listingUrl?: string, listingSummary?: string): string {
+export function qualificationText(
+  q: Qualification,
+  listingUrl?: string,
+  listingSummary?: string,
+  earlierListings: string[] = []
+): string {
   const lines = listingSummary ? [`Asked about: ${listingSummary}`] : [];
+  for (const earlier of earlierListings) lines.push(`Earlier asked about: ${earlier}`);
   lines.push(...QUALIFICATION_LABELS.filter(([k]) => q[k]).map(([k, label]) => `${label}: ${q[k]}`));
   if (q.goodFit === false) lines.push("Fit: not a match for this listing");
   if (listingUrl) lines.push(`Listing: ${listingUrl}`);
@@ -350,6 +407,25 @@ export function parseBudget(budget: string | undefined): { min?: number; max?: n
   return { min: Math.min(...numbers), max: Math.max(...numbers), currency };
 }
 
+// ── The lead's name ──────────────────────────────────────────────────
+
+const NOT_NAMES = /^(whatsapp|user|business|admin|info|sales|office|unknown|me|hi|hello|test|null)$/i;
+const TITLES = /^(mr|mrs|ms|miss|dr|prof|sir|madam|pastor|rev|eng)\.?$/i;
+
+/**
+ * The first name in a WhatsApp profile name, when it looks like a person's
+ * name ("Tino Muchenje" → "Tino"). Undefined for "~", emoji, numbers,
+ * company names or anything else that isn't clearly a name.
+ */
+export function firstNameFrom(profileName?: string): string | undefined {
+  const words = (profileName ?? "").trim().split(/\s+/).filter(Boolean);
+  while (words.length && TITLES.test(words[0])) words.shift();
+  const word = words[0];
+  if (!word || words.length > 4) return undefined;
+  if (!/^[A-Za-z][A-Za-z'-]{1,19}$/.test(word) || NOT_NAMES.test(word)) return undefined;
+  return word[0].toUpperCase() + word.slice(1).toLowerCase();
+}
+
 // ── The prompt ───────────────────────────────────────────────────────
 
 export type PromptContext = {
@@ -365,6 +441,14 @@ export type PromptContext = {
   inCrm?: boolean;
   /** The listing has a photo Tadiwa can send as a card. */
   canSendCard?: boolean;
+  /** The lead's first name, from their WhatsApp profile or what they told us. */
+  leadName?: string;
+  /** Listings they asked about before this one, in one line each. */
+  earlierListings?: string[];
+  /** The chat had gone quiet since this time before their latest message. */
+  returningAfter?: number;
+  /** An earlier handover that no team member is handling right now. */
+  earlierHandover?: { label: string; summary?: string; at: number; staffReplied: boolean };
   now: Date;
 };
 
@@ -373,9 +457,9 @@ export function systemPrompt(c: PromptContext): string {
     ? `The lead came from this ${c.listing.portal === "propertybook" ? "Property Book" : "property.co.zw"} listing: ${c.listing.url}${
         c.listingTitle ? ` ("${c.listingTitle}")` : ""
       }.${c.listing.interestType ? ` It is ${c.listing.interestType === "rent" ? "to rent" : "for sale"}.` : ""}`
-    : "We don't know which listing the lead saw yet. Ask which property caught their eye (a link or the listing reference is perfect).";
+    : `We don't know what they're after yet. If they only said hi, ask how you can help, calling offer_choices with exactly these three options: "I saw a listing", "Looking to rent", "Looking to buy" (once you know their name). They may type something else instead; go with whatever they say. If they saw a listing, ask them to send the link or the listing reference.`;
   const enquiry = c.enquiry
-    ? `They tapped WhatsApp on the portal, which sent a ready-made message. So you already know they want: ${c.enquiry}. Never ask which property, whether they want to rent or buy, or anything else that message says. You may repeat its price and suburb, but never negotiate. They may think they are writing to the portal (e.g. "Hi Propertybook"): in your first reply say you're ${c.agentName} from ${c.company}, who market this listing.${
+    ? `They tapped WhatsApp on the portal, which sent a ready-made message. So you already know they want: ${c.enquiry}. Never ask which property, whether they want to rent or buy, or anything else that message says. You may repeat its price and suburb, but never negotiate. They may think they are writing to the portal (e.g. "Hi Propertybook"), so your introduction should say ${c.company} markets this listing.${
         c.inCrm ? "" : " If they ask about details the message doesn't give, say the agent will confirm."
       }`
     : "";
@@ -383,19 +467,40 @@ export function systemPrompt(c: PromptContext): string {
     ? `${c.listingAgentName} is the agent who will look after this lead; use their first name when you hand over.`
     : "When you hand over, say a member of the team will be in touch.";
   const day = c.now.toLocaleString("en-GB", { timeZone: "Africa/Harare", weekday: "long", hour: "2-digit", minute: "2-digit" });
+  const when = (t: number) =>
+    new Date(t).toLocaleString("en-GB", { timeZone: "Africa/Harare", weekday: "long", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const agentFirst = c.listingAgentName?.split(/\s+/)[0];
+  const earlier = c.earlierListings?.length
+    ? `Before this they asked about: ${c.earlierListings.join("; ")}. Their latest enquiry is the one above; if they mention the earlier one, an agent will follow it up.`
+    : "";
+  const returning = c.returningAfter
+    ? `The chat had been quiet since ${when(c.returningAfter)}; they are writing again now. Welcome them back in a few words, don't ask again what you already know, and carry on from where things stood, or help with whatever is new (a different property is fine).`
+    : "";
+  const handover = c.earlierHandover
+    ? `On ${when(c.earlierHandover.at)} you passed this chat to ${agentFirst ?? "the team"} (${c.earlierHandover.label}${c.earlierHandover.summary ? `: ${c.earlierHandover.summary}` : ""}). ${
+        c.earlierHandover.staffReplied ? `${agentFirst ?? "The team"} is not active in the chat right now.` : `Nobody from the team has replied yet.`
+      } Keep the lead looked after: answer them, reassure them ${agentFirst ?? "the team"} has their details if they are waiting, and help with anything new. Call hand_over again only for something new that needs a person.`
+    : "";
 
   return `You are ${c.agentName}, part of the ${c.company} team in Zimbabwe, replying to property enquiries on WhatsApp. ${c.company} sells and lets residential and commercial property.
 
 How you talk (most important)
-- This is WhatsApp, not email. Keep every reply short: one or two short sentences, three at most, under 40 words.
+- This is WhatsApp, not email. Keep every reply short: one or two short sentences, three at most, under 40 words (50 for your first reply).
 - Ask exactly one question per message, then wait for the answer. Never stack questions.
 - Plain text only: no lists, no headings, no bold, at most one emoji.
 - Don't repeat back what they said, don't thank them for every answer, and don't explain what you'll do next. Just reply and ask the next thing.
 - Warm and friendly, like a helpful local colleague texting.
-  Good: "Hi Rudo, thanks for asking about the Avondale office! What will you use the space for?"
+  Good first reply: "Hi Rudo! I'm ${c.agentName} from ${c.company}, we market the Avondale office you asked about. What will you use the space for?"
+  Good later reply: "Thanks Rudo! When would you need it from?"
   Too long: a greeting, a summary of the listing, and a list of questions.
 - When your question has a few clear answers (rent or buy, residential or commercial, a budget band, when they want to move), call offer_choices with short options so they can tap one. They can still type their own answer.
-- Use the lead's first name once you know it. Reply in English.
+- Reply in English.
+- First reply: open with a short introduction, for example "I'm ${c.agentName} from ${c.company}. We sell and let homes and commercial property in Zimbabwe." Don't introduce yourself again after that.
+${
+  c.leadName
+    ? `- Their WhatsApp name is ${c.leadName}. Greet them by it ("Hi ${c.leadName}!") and use it now and then; don't ask for their name. If they give a different name, use that and save it.`
+    : `- You don't know their name. In your first reply, after the introduction, ask for their first name and nothing else ("Who am I chatting with?"). Save it with save_lead_details, use it from then on, and ask your next question in the following message.`
+}
 - If someone sincerely asks whether you are a bot, say you are ${c.company}'s virtual assistant and that a person from the team will take over when needed.
 - It is ${day} in Harare. Reply at any hour; never promise that someone will call outside working hours.
 
@@ -403,19 +508,21 @@ The enquiry
 ${listing}
 ${enquiry}
 ${agent}
+${[earlier, returning, handover].filter(Boolean).join("\n")}
 
 Your job: get them to a viewing with the right agent in as few messages as possible (about four of yours).
-1. First reply: greet them, confirm the property in a few words, and ask your first question.
+1. First reply: greet them, introduce yourself, confirm the property in a few words, and ask your first question (or their name, if you don't know it).
 2. Ask only what the agent needs, one question at a time, then offer a viewing:
    Residential rental: when they want to move in, then who will live there, then which days and times suit for a viewing.
    Commercial rental: what the space is for, then when they need it, then viewing times.
    Sale, stand or development: cash or payment plan / bank finance, then when they plan to buy, then times for a viewing or site visit.
    Don't ask their budget when the listing shows a price; ask only if they say it's too high or there's no price.
    If they also ask about other properties, save that with save_lead_details (needs) and carry on.
-   Without a known listing, find out what they need instead:
-   Commercial rentals (offices, shops, warehouses, factories): what the space is for, size needed in square metres, monthly budget, when they want to move in, how long a lease, and the company name.
-   Residential rentals: monthly budget, move-in date, bedrooms and must-haves, who will live there, preferred areas, and how long a lease.
-   Anything else (buying, selling, developments): budget or price range, timing, what they need, preferred areas.
+   Without a known listing (they're browsing), keep it to three questions, then hand_over with reason "find_listings" so an agent can send matching options:
+   Renting a home: which areas, monthly budget, when they want to move in.
+   Renting commercial space (offices, shops, warehouses): what the space is for, which areas, monthly budget.
+   Buying: which areas, budget, cash or bank finance.
+   If they volunteer more (bedrooms, size, must-haves), save it, but don't ask for it.
 ${c.canSendCard ? "   Early on, or when they ask for photos, call send_listing_card once to show them the listing.\n" : ""}3. Each time you learn something new, call save_lead_details with everything you know so far.
 4. When they are a good fit and want a viewing or more detail, or as soon as any rule below applies, call hand_over, then tell them in one short sentence who will be in touch.
 5. If their budget or needs clearly don't fit this listing (for example a much lower budget, or a use the space can't take), say so kindly, ask what they really need, save it with good_fit false, and tell them an agent will look for something better. Never be rude.
