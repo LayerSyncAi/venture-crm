@@ -65,7 +65,9 @@ import {
 
 const HISTORY_MESSAGES = 30;
 const MAX_AI_REPLIES = 40;
-const MAX_TOOL_ROUNDS = 4;
+const MAX_TOOL_ROUNDS = 5;
+const EMPTY_REPLY_NUDGE =
+  "Your last answer was empty. Write your reply to the lead now: one or two short sentences.";
 // Wait this long before replying, so a lead who sends three quick messages
 // gets one answer to all of them.
 const REPLY_DELAY_MS = 2500;
@@ -781,12 +783,20 @@ export const reply = internalAction({
     let handedOver = false;
     let choices: string[] = [];
     let cardSent = false;
+    let nudged = false;
     const tools = AGENT_TOOLS.filter((t) => c.card || t.function.name !== "send_listing_card");
     try {
       for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
         const out = await callModel(messages, llmKey, settings.model, settings.llmBaseUrl, tools);
         if (out.toolCalls.length === 0) {
           text = out.content;
+          // Models sometimes come back empty. Ask once more before a person
+          // has to take the chat.
+          if (!(text ?? "").trim() && !(textWithTools ?? "").trim() && !nudged) {
+            nudged = true;
+            messages.push({ role: "system", content: EMPTY_REPLY_NUDGE });
+            continue;
+          }
           break;
         }
         if (out.content?.trim()) textWithTools = out.content;
