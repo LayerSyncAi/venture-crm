@@ -11,6 +11,8 @@ import {
   SERVICE_WINDOW_MS,
   cleanChoices,
   outboundPayload,
+  parseEnquiry,
+  enquirySummary,
 } from "../../convex/lib/whatsappAgent";
 
 describe("verifyMetaSignature", () => {
@@ -232,5 +234,49 @@ describe("interactive messages", () => {
   });
   it("sends plain text otherwise", () => {
     expect(outboundPayload({ type: "text", body: "Hi" })).toEqual({ type: "text", text: { preview_url: false, body: "Hi" } });
+  });
+});
+
+describe("portal enquiry messages", () => {
+  const pcz = `Hi, I'm interested in the project:
+Listing reference: Rainham Park Stands
+System reference: AGOIT5P2RD
+Price: $25,000
+Link: https://www.property.co.zw/development-projects/terestrial-investments
+ *Please note that changes to this message may result in the agent not receiving your inquiry*`;
+  const pb =
+    "Hi Propertybook I would like to get more information about this property you posted: Location: Alexandra Park, Harare Price: $1,050/pm Type: Townhouse/Cluster to Rent Property ID: A14ICN9AKD Reference: FBCB0008 Link: https://www.propertybook.co.zw/listings/to-rent/2-bedroom-townhouse-cluster-alexandra-park-harare-fbcb0008 *Please note: Any changes made to this message will result in the enquiry not being sent to the agent.*";
+
+  it("reads a property.co.zw development enquiry as a purchase", () => {
+    const e = parseEnquiry(pcz)!;
+    expect(e).toMatchObject({
+      portal: "property_co_zw",
+      url: "https://www.property.co.zw/development-projects/terestrial-investments",
+      title: "Rainham Park Stands",
+      price: "$25,000",
+      interestType: "buy",
+      development: true,
+      refs: ["AGOIT5P2RD"],
+    });
+    expect(enquirySummary(e)).toBe("Rainham Park Stands for sale at $25,000 (ref AGOIT5P2RD)");
+  });
+
+  it("reads a Propertybook rental enquiry with its references", () => {
+    const e = parseEnquiry(pb)!;
+    expect(e).toMatchObject({
+      portal: "propertybook",
+      location: "Alexandra Park, Harare",
+      price: "$1,050/pm",
+      propertyType: "Townhouse/Cluster",
+      interestType: "rent",
+      refs: ["FBCB0008", "A14ICN9AKD"],
+    });
+    expect(enquirySummary(e)).toBe(
+      "Townhouse/Cluster in Alexandra Park, Harare to rent at $1,050/pm (ref FBCB0008, A14ICN9AKD)"
+    );
+  });
+
+  it("ignores ordinary messages", () => {
+    expect(parseEnquiry("Hi, do you have offices in Avondale?")).toBeNull();
   });
 });

@@ -43,7 +43,9 @@ import {
   AGENT_TOOLS,
   HANDOVER_LABELS,
   cleanChoices,
+  enquirySummary,
   outboundPayload,
+  parseEnquiry,
   HANDOVER_REASONS,
   HUMAN_QUIET_MS,
   findListingLink,
@@ -154,8 +156,7 @@ async function ensureLead(ctx: MutationCtx, conv: Doc<"waConversations">): Promi
 
   const now = Date.now();
   const name = conv.profileName || PLACEHOLDER_NAME;
-  const listing = conv.listingUrl ? findListingLink(conv.listingUrl) : null;
-  const interestType = listing?.interestType ?? "rent";
+  const interestType = conv.listingInterest ?? "rent";
   const phone = conv.waId ? `+${conv.waId}` : undefined;
 
   if (contact) {
@@ -189,9 +190,12 @@ async function ensureLead(ctx: MutationCtx, conv: Doc<"waConversations">): Promi
     source: "whatsapp",
     interestType,
     // Tadiwa confirms it while qualifying; until then an agent should check.
-    interestNeedsReview: listing?.interestType ? undefined : true,
+    interestNeedsReview: conv.listingInterest ? undefined : true,
     preferredAreas: [],
-    notes: mergeNotes("", qualificationText({}, conv.listingUrl) || "New WhatsApp enquiry"),
+    notes: mergeNotes(
+      "",
+      qualificationText({}, conv.listingUrl, conv.listingSummary) || "New WhatsApp enquiry"
+    ),
     stageId: stage._id,
     ownerUserId: owner,
     orgId: conv.orgId,
@@ -215,22 +219,39 @@ async function ensureLead(ctx: MutationCtx, conv: Doc<"waConversations">): Promi
 
 // ── Inbound messages ─────────────────────────────────────────────────
 
-/** The portal listing a message points at, and our matching property. */
+/**
+ * The portal listing a message points at (from its link or the portal's
+ * ready-made enquiry text), and our matching property.
+ */
 async function listingFrom(ctx: MutationCtx, orgId: Id<"organizations">, text: string) {
-  const listing = findListingLink(text);
+  const enquiry = parseEnquiry(text);
+  const link = findListingLink(text);
   let propertyId: Id<"properties"> | undefined;
   let assignedUserId: Id<"users"> | undefined;
-  if (listing?.ref) {
+  for (const ref of enquiry?.refs ?? (link?.ref ? [link.ref] : [])) {
     const property = await ctx.db
       .query("properties")
-      .withIndex("by_pb_ref", (q) => q.eq("orgId", orgId).eq("pbRefCode", listing.ref))
+      .withIndex("by_pb_ref", (q) => q.eq("orgId", orgId).eq("pbRefCode", ref))
       .first();
     if (property) {
       propertyId = property._id;
       assignedUserId = property.ownerUserIds?.[0];
+      break;
     }
   }
-  return { listing, propertyId, assignedUserId };
+  const found = enquiry || link;
+  return {
+    listing: found
+      ? {
+          listingUrl: enquiry?.url ?? link?.url,
+          listingRef: enquiry?.refs[0] ?? link?.ref,
+          listingSummary: enquiry ? enquirySummary(enquiry) : undefined,
+          listingInterest: enquiry?.interestType ?? link?.interestType,
+        }
+      : null,
+    propertyId,
+    assignedUserId,
+  };
 }
 
 /** Store an inbound message, keep the lead up to date and decide who replies. */
@@ -270,8 +291,7 @@ export const receiveMessage = internalMutation({
         waId: args.waId,
         waUserId: args.userId,
         profileName: args.profileName,
-        listingUrl: listing?.url,
-        listingRef: listing?.ref,
+        ...listing,
         propertyId,
         assignedUserId,
         mode: "ai",
@@ -280,13 +300,12 @@ export const receiveMessage = internalMutation({
         createdAt: now,
       });
       conv = (await ctx.db.get(id))!;
-    } else if (!conv.listingUrl) {
+    } else if (!conv.listingUrl && !conv.listingSummary) {
       // They may share the link after the first message.
       const { listing, propertyId, assignedUserId } = await listingFrom(ctx, org._id, args.text);
       if (listing) {
         await ctx.db.patch(conv._id, {
-          listingUrl: listing.url,
-          listingRef: listing.ref,
+          ...listing,
           propertyId,
           assignedUserId: conv.assignedUserId ?? assignedUserId,
         });
@@ -646,6 +665,8 @@ export const replyContext = internalQuery({
       mode: conv.mode,
       company: org?.name ?? "our agency",
       listingUrl: conv.listingUrl,
+      listingSummary: conv.listingSummary,
+      inCrm: !!property,
       // Only the title: it is what the lead saw on the portal. The address
       // and private property details never reach the model.
       listingTitle: property?.title,
@@ -741,6 +762,8 @@ export const reply = internalAction({
           listing: c.listingUrl ? findListingLink(c.listingUrl) : null,
           listingTitle: c.listingTitle,
           listingAgentName: c.listingAgentName,
+          enquiry: c.listingSummary,
+          inCrm: c.inCrm,
           canSendCard: !!c.card,
           now: new Date(),
         }),
@@ -953,7 +976,7 @@ export const saveLeadDetails = internalMutation({
         lead.preferredAreas.length === 0 && merged.areas
           ? merged.areas.split(/,|\band\b/).map((a) => a.trim()).filter(Boolean).slice(0, 10)
           : lead.preferredAreas,
-      notes: mergeNotes(lead.notes, qualificationText(merged, conv.listingUrl)),
+      notes: mergeNotes(lead.notes, qualificationText(merged, conv.listingUrl, conv.listingSummary)),
       updatedAt: now,
     });
     // Correct the contact's placeholder name (their WhatsApp profile name)
