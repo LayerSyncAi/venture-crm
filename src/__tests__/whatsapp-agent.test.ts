@@ -19,6 +19,7 @@ import {
   RETURN_GAP_MS,
   systemPrompt,
   qualificationText,
+  firstNameFrom,
 } from "../../convex/lib/whatsappAgent";
 
 describe("verifyMetaSignature", () => {
@@ -367,5 +368,23 @@ describe("a plain hi from a new number", () => {
   it("asks a browser three things, then hands to an agent", () => {
     expect(prompt).toContain("keep it to three questions");
     expect(prompt).toContain('reason "find_listings"');
+  });
+});
+
+describe("greeting the lead by name", () => {
+  it("takes a first name from a real-looking WhatsApp profile name", () => {
+    expect(firstNameFrom("Tino Muchenje")).toBe("Tino");
+    expect(firstNameFrom("rudo")).toBe("Rudo");
+    expect(firstNameFrom("Mr Moyo")).toBe("Moyo");
+    for (const odd of ["~", "T", "😀", "0774440550", "WhatsApp User", "", undefined, "Best Deals Real Estate Harare Ltd"]) {
+      expect(firstNameFrom(odd)).toBeUndefined();
+    }
+  });
+  it("greets by name when known, and asks for it when not", () => {
+    const known = systemPrompt({ agentName: "Tadiwa", company: "Venture Management", leadName: "Tino", now: new Date() });
+    expect(known).toContain('Greet them by it ("Hi Tino!")');
+    expect(known).toContain("I'm Tadiwa from Venture Management");
+    const unknown = systemPrompt({ agentName: "Tadiwa", company: "Venture Management", now: new Date() });
+    expect(unknown).toContain("ask for their first name");
   });
 });

@@ -53,6 +53,7 @@ import {
   lastStaffActivity,
   returningAfter,
   whoAnswers,
+  firstNameFrom,
   findListingLink,
   mergeNotes,
   needsPersonForType,
@@ -731,6 +732,7 @@ export const replyContext = internalQuery({
       company: org?.name ?? "our agency",
       listingUrl: conv.listingUrl,
       listingSummary: conv.listingSummary,
+      leadName: firstNameFrom(conv.qualification?.name) ?? firstNameFrom(conv.profileName),
       earlierListings: conv.earlierListings,
       returningAfter: returningAfter(recent),
       // Only a recent one matters to what Tadiwa says now.
@@ -841,6 +843,7 @@ export const reply = internalAction({
           listingAgentName: c.listingAgentName,
           enquiry: c.listingSummary,
           inCrm: c.inCrm,
+          leadName: c.leadName,
           earlierListings: c.earlierListings,
           returningAfter: c.returningAfter,
           earlierHandover: c.earlierHandover,

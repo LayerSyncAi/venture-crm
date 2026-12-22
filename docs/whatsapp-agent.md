@@ -117,6 +117,9 @@ A handover means "an agent should follow this up", not "stop answering".
   (typed answers work too). Someone browsing is asked three things (areas,
   budget, and move-in date or cash/finance), then handed to an agent with
   the reason "Browsing: send them options".
+- **First reply**: Tadiwa introduces Venture Management in one line. If the
+  WhatsApp profile name looks like a real name it greets them by it;
+  otherwise it asks for their first name before anything else.
 - If the model comes back with an empty answer, Tadiwa asks once more before
   handing over.
 

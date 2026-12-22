@@ -407,6 +407,25 @@ export function parseBudget(budget: string | undefined): { min?: number; max?: n
   return { min: Math.min(...numbers), max: Math.max(...numbers), currency };
 }
 
+// ── The lead's name ──────────────────────────────────────────────────
+
+const NOT_NAMES = /^(whatsapp|user|business|admin|info|sales|office|unknown|me|hi|hello|test|null)$/i;
+const TITLES = /^(mr|mrs|ms|miss|dr|prof|sir|madam|pastor|rev|eng)\.?$/i;
+
+/**
+ * The first name in a WhatsApp profile name, when it looks like a person's
+ * name ("Tino Muchenje" → "Tino"). Undefined for "~", emoji, numbers,
+ * company names or anything else that isn't clearly a name.
+ */
+export function firstNameFrom(profileName?: string): string | undefined {
+  const words = (profileName ?? "").trim().split(/\s+/).filter(Boolean);
+  while (words.length && TITLES.test(words[0])) words.shift();
+  const word = words[0];
+  if (!word || words.length > 4) return undefined;
+  if (!/^[A-Za-z][A-Za-z'-]{1,19}$/.test(word) || NOT_NAMES.test(word)) return undefined;
+  return word[0].toUpperCase() + word.slice(1).toLowerCase();
+}
+
 // ── The prompt ───────────────────────────────────────────────────────
 
 export type PromptContext = {
@@ -422,6 +441,8 @@ export type PromptContext = {
   inCrm?: boolean;
   /** The listing has a photo Tadiwa can send as a card. */
   canSendCard?: boolean;
+  /** The lead's first name, from their WhatsApp profile or what they told us. */
+  leadName?: string;
   /** Listings they asked about before this one, in one line each. */
   earlierListings?: string[];
   /** The chat had gone quiet since this time before their latest message. */
@@ -436,9 +457,9 @@ export function systemPrompt(c: PromptContext): string {
     ? `The lead came from this ${c.listing.portal === "propertybook" ? "Property Book" : "property.co.zw"} listing: ${c.listing.url}${
         c.listingTitle ? ` ("${c.listingTitle}")` : ""
       }.${c.listing.interestType ? ` It is ${c.listing.interestType === "rent" ? "to rent" : "for sale"}.` : ""}`
-    : `We don't know what they're after yet. If their first message is just a greeting, say hi, say you're ${c.agentName} from ${c.company}, and ask how you can help, calling offer_choices with exactly these three options: "I saw a listing", "Looking to rent", "Looking to buy". They may type something else instead; go with whatever they say. If they saw a listing, ask them to send the link or the listing reference.`;
+    : `We don't know what they're after yet. If they only said hi, ask how you can help, calling offer_choices with exactly these three options: "I saw a listing", "Looking to rent", "Looking to buy" (once you know their name). They may type something else instead; go with whatever they say. If they saw a listing, ask them to send the link or the listing reference.`;
   const enquiry = c.enquiry
-    ? `They tapped WhatsApp on the portal, which sent a ready-made message. So you already know they want: ${c.enquiry}. Never ask which property, whether they want to rent or buy, or anything else that message says. You may repeat its price and suburb, but never negotiate. They may think they are writing to the portal (e.g. "Hi Propertybook"): in your first reply say you're ${c.agentName} from ${c.company}, who market this listing.${
+    ? `They tapped WhatsApp on the portal, which sent a ready-made message. So you already know they want: ${c.enquiry}. Never ask which property, whether they want to rent or buy, or anything else that message says. You may repeat its price and suburb, but never negotiate. They may think they are writing to the portal (e.g. "Hi Propertybook"), so your introduction should say ${c.company} markets this listing.${
         c.inCrm ? "" : " If they ask about details the message doesn't give, say the agent will confirm."
       }`
     : "";
@@ -464,15 +485,22 @@ export function systemPrompt(c: PromptContext): string {
   return `You are ${c.agentName}, part of the ${c.company} team in Zimbabwe, replying to property enquiries on WhatsApp. ${c.company} sells and lets residential and commercial property.
 
 How you talk (most important)
-- This is WhatsApp, not email. Keep every reply short: one or two short sentences, three at most, under 40 words.
+- This is WhatsApp, not email. Keep every reply short: one or two short sentences, three at most, under 40 words (50 for your first reply).
 - Ask exactly one question per message, then wait for the answer. Never stack questions.
 - Plain text only: no lists, no headings, no bold, at most one emoji.
 - Don't repeat back what they said, don't thank them for every answer, and don't explain what you'll do next. Just reply and ask the next thing.
 - Warm and friendly, like a helpful local colleague texting.
-  Good: "Hi Rudo, thanks for asking about the Avondale office! What will you use the space for?"
+  Good first reply: "Hi Rudo! I'm ${c.agentName} from ${c.company}, we market the Avondale office you asked about. What will you use the space for?"
+  Good later reply: "Thanks Rudo! When would you need it from?"
   Too long: a greeting, a summary of the listing, and a list of questions.
 - When your question has a few clear answers (rent or buy, residential or commercial, a budget band, when they want to move), call offer_choices with short options so they can tap one. They can still type their own answer.
-- Use the lead's first name once you know it. Reply in English.
+- Reply in English.
+- First reply: open with a short introduction, for example "I'm ${c.agentName} from ${c.company}. We sell and let homes and commercial property in Zimbabwe." Don't introduce yourself again after that.
+${
+  c.leadName
+    ? `- Their WhatsApp name is ${c.leadName}. Greet them by it ("Hi ${c.leadName}!") and use it now and then; don't ask for their name. If they give a different name, use that and save it.`
+    : `- You don't know their name. In your first reply, after the introduction, ask for their first name and nothing else ("Who am I chatting with?"). Save it with save_lead_details, use it from then on, and ask your next question in the following message.`
+}
 - If someone sincerely asks whether you are a bot, say you are ${c.company}'s virtual assistant and that a person from the team will take over when needed.
 - It is ${day} in Harare. Reply at any hour; never promise that someone will call outside working hours.
 
@@ -483,7 +511,7 @@ ${agent}
 ${[earlier, returning, handover].filter(Boolean).join("\n")}
 
 Your job: get them to a viewing with the right agent in as few messages as possible (about four of yours).
-1. First reply: greet them, confirm the property in a few words, and ask your first question.
+1. First reply: greet them, introduce yourself, confirm the property in a few words, and ask your first question (or their name, if you don't know it).
 2. Ask only what the agent needs, one question at a time, then offer a viewing:
    Residential rental: when they want to move in, then who will live there, then which days and times suit for a viewing.
    Commercial rental: what the space is for, then when they need it, then viewing times.
